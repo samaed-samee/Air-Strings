@@ -1,0 +1,1330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Air Strings</title>
+  <meta name="description" content="Pinch both hands to stretch glowing virtual harp strings in mid-air and flick to play them with real-time AI hand tracking and Karplus-Strong synthesis." />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      background: #000;
+      overflow: hidden;
+    }
+
+    #webcam {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1) translateZ(0);
+      will-change: transform;
+      background: #000;
+    }
+
+    #overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      transform: translateZ(0);
+    }
+
+    #hud {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: none;
+      z-index: 10;
+    }
+
+    #hud.visible {
+      display: block;
+    }
+
+    /* Avoid backdrop-filter over live <video> — it forces a costly full-frame GPU blur every frame */
+    #instruction-pill {
+      position: absolute;
+      top: max(14px, env(safe-area-inset-top));
+      left: max(14px, env(safe-area-inset-left));
+      max-width: calc(100vw - 150px);
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(10, 10, 16, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 12px;
+      line-height: 1.35;
+      color: rgba(255, 255, 255, 0.92);
+      letter-spacing: 0.01em;
+    }
+
+    #clear-btn {
+      position: absolute;
+      top: max(14px, env(safe-area-inset-top));
+      right: max(14px, env(safe-area-inset-right));
+      pointer-events: auto;
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(10, 10, 16, 0.82);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    #clear-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.42);
+    }
+
+    #clear-btn:active {
+      transform: scale(0.96);
+    }
+
+    #debug-panel {
+      position: absolute;
+      right: max(12px, env(safe-area-inset-right));
+      bottom: max(12px, env(safe-area-inset-bottom));
+      width: min(330px, calc(100vw - 24px));
+      background: rgba(0, 0, 0, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      font-size: 11px;
+      line-height: 1.4;
+      color: #d8ffd8;
+      pointer-events: none;
+    }
+
+    #debug-header {
+      color: #aaff00;
+      padding-bottom: 5px;
+      margin-bottom: 5px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #debug-logs {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-height: 16px;
+      max-height: 190px;
+      overflow: hidden;
+    }
+
+    .debug-line {
+      color: rgba(235, 255, 235, 0.88);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #start-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      text-align: center;
+      gap: 18px;
+    }
+
+    #start-screen.hidden {
+      display: none;
+    }
+
+    #start-title {
+      font-size: clamp(2.4rem, 7vw, 4.2rem);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      background: linear-gradient(135deg, #ffffff 0%, #e0c3ff 45%, #00f5ff 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    #start-subtitle {
+      max-width: 420px;
+      font-size: 15px;
+      line-height: 1.55;
+      color: rgba(255, 255, 255, 0.72);
+    }
+
+    #start-btn {
+      margin-top: 6px;
+      padding: 14px 30px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      background: #fff;
+      color: #000;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.12s ease, opacity 0.15s ease, box-shadow 0.2s ease;
+      box-shadow: 0 0 28px rgba(185, 103, 255, 0.35);
+    }
+
+    #start-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      box-shadow: 0 0 36px rgba(0, 245, 255, 0.45);
+    }
+
+    #start-btn:active:not(:disabled) {
+      transform: scale(0.97);
+    }
+
+    #start-btn:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    #error-msg {
+      max-width: 420px;
+      min-height: 20px;
+      font-size: 13px;
+      line-height: 1.45;
+      color: #ff6b6b;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+  </div>
+
+  <div id="hud">
+    <div id="instruction-pill">Pinch both hands to create a string. Flick across it to play.</div>
+    <button id="clear-btn" type="button">Clear Strings</button>
+    <div id="debug-panel">
+      <div id="debug-header">live | -- fps | track -- | strings 0</div>
+      <div id="debug-logs"></div>
+    </div>
+  </div>
+
+  <div id="start-screen">
+    <h1 id="start-title">Air Strings</h1>
+    <p id="start-subtitle">
+      Pinch thumb and index finger on both hands to stretch a virtual harp string in mid-air.
+      Release to lock it in place, then flick across with any fingertip to play.
+    </p>
+    <button id="start-btn" type="button">Start Camera</button>
+    <div id="error-msg" role="alert"></div>
+  </div>
+
+  <script type="module">
+    import {
+      FilesetResolver,
+      HandLandmarker
+    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+    const MODEL_URL =
+      "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    const WASM_URL =
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+
+    const HAND_CONNECTIONS = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [5, 9], [9, 10], [10, 11], [11, 12],
+      [9, 13], [13, 14], [14, 15], [15, 16],
+      [13, 17], [17, 18], [18, 19], [19, 20],
+      [0, 17]
+    ];
+
+    const FINGERTIP_INDICES = [4, 8, 12, 16, 20];
+    const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+    const STRING_PALETTE = [
+      { name: "white-purple", core: "#f4ebff", glow: "#b967ff" },
+      { name: "gold",         core: "#fff2a6", glow: "#ffb700" },
+      { name: "pink",         core: "#ffb8ec", glow: "#ff2a9d" },
+      { name: "cyan",         core: "#b8fcff", glow: "#00e5ff" },
+      { name: "green",        core: "#c2ffb8", glow: "#2bff4f" },
+      { name: "orange",       core: "#ffd4a3", glow: "#ff7300" }
+    ];
+
+    const MAX_STRINGS = 6;
+    const MAX_PARTICLES = 120;
+    const MAX_LOG_LINES = 10;
+    const PINCH_THRESHOLD = 0.05;
+    const MIN_STRING_PX = 90;
+    const PLUCK_VELOCITY_THRESHOLD = 700;
+    const PLUCK_COOLDOWN_MS = 180;
+    const VIBRATION_DURATION_MS = 600;
+    const DETECT_LERP_FACTOR = 0.72;
+    const RENDER_SMOOTH_SPEED = 26;
+
+    // Adaptive detection scaling tiers (max width/height passed to MediaPipe)
+    const INFER_TIERS = [0, 384, 320, 256]; // 0 = direct <video> element (fastest on strong GPUs)
+
+    const video = document.getElementById("webcam");
+    const canvas = document.getElementById("overlay");
+    const ctx = canvas.getContext("2d", { alpha: true });
+    const startScreen = document.getElementById("start-screen");
+    const startBtn = document.getElementById("start-btn");
+    const errorMsg = document.getElementById("error-msg");
+    const hud = document.getElementById("hud");
+    const clearBtn = document.getElementById("clear-btn");
+    const debugHeader = document.getElementById("debug-header");
+    const debugLogsEl = document.getElementById("debug-logs");
+
+    // Pre-rendered glow sprites replace expensive per-frame ctx.shadowBlur Gaussian blurs
+    const glowSprites = new Map();
+    const GLOW_SPRITE_SIZE = 64;
+    function buildGlowSprites() {
+      for (const item of STRING_PALETTE) {
+        const sprite = document.createElement("canvas");
+        sprite.width = GLOW_SPRITE_SIZE;
+        sprite.height = GLOW_SPRITE_SIZE;
+        const sctx = sprite.getContext("2d");
+        const half = GLOW_SPRITE_SIZE / 2;
+        const grad = sctx.createRadialGradient(half, half, 0, half, half, half);
+        grad.addColorStop(0.0, "#ffffff");
+        grad.addColorStop(0.22, item.core);
+        grad.addColorStop(0.45, item.glow);
+        grad.addColorStop(1.0, "rgba(0,0,0,0)");
+        sctx.fillStyle = grad;
+        sctx.fillRect(0, 0, GLOW_SPRITE_SIZE, GLOW_SPRITE_SIZE);
+        glowSprites.set(item.glow, sprite);
+      }
+    }
+    buildGlowSprites();
+
+    // Offscreen inference canvas used on CPU delegate or slow GPUs
+    const inferCanvas = document.createElement("canvas");
+    const inferCtx = inferCanvas.getContext("2d", { alpha: false });
+    let inferTierIdx = 0;
+    let activeDelegate = "GPU";
+    let visionInstance = null;
+    let handLandmarker = null;
+    let activeStream = null;
+
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let canvasWasEmpty = true;
+
+    let isRunning = false;
+    let lastVideoTime = -1;
+    let lastRenderTime = 0;
+    let lastDetectTime = 0;
+    let lastDetectTimestamp = -1;
+    let detectNextAllowedAt = 0;
+    let avgDetectMs = 0;
+    let detectSamples = 0;
+    let slowStreak = 0;
+    let fastStreak = 0;
+    let switchingDelegate = false;
+
+    let renderFrames = 0;
+    let detectFrames = 0;
+    let fpsLastSample = performance.now();
+    let renderFps = 0;
+    let trackFps = 0;
+    let lastHeaderText = "";
+
+    function updateDebugHeader() {
+      const tier = INFER_TIERS[inferTierIdx];
+      const scaleTag = tier === 0 ? "" : ` ${tier}p`;
+      const text = `live | ${renderFps} fps | track ${trackFps} | ${activeDelegate}${scaleTag} | str ${strings.length}`;
+      if (text !== lastHeaderText) {
+        lastHeaderText = text;
+        debugHeader.textContent = text;
+      }
+    }
+
+    function addLog(text) {
+      const div = document.createElement("div");
+      div.className = "debug-line";
+      div.textContent = text;
+      debugLogsEl.appendChild(div);
+      while (debugLogsEl.childElementCount > MAX_LOG_LINES) {
+        debugLogsEl.removeChild(debugLogsEl.firstChild);
+      }
+      updateDebugHeader();
+    }
+
+    // ---- Web Audio (Karplus-Strong with pre-baked per-string buffers) ----
+    let audioCtx = null;
+    let voiceBus = null;
+    let delayNode = null;
+    let feedbackGain = null;
+    let wetGain = null;
+    let masterGain = null;
+    let compressor = null;
+
+    function initAudio() {
+      if (audioCtx) {
+        if (audioCtx.state === "suspended") audioCtx.resume();
+        return;
+      }
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      audioCtx = new AudioContextClass();
+
+      voiceBus = audioCtx.createGain();
+      voiceBus.gain.value = 1.0;
+
+      delayNode = audioCtx.createDelay(1.0);
+      delayNode.delayTime.value = 0.28;
+
+      const feedbackFilter = audioCtx.createBiquadFilter();
+      feedbackFilter.type = "lowpass";
+      feedbackFilter.frequency.value = 3200;
+
+      feedbackGain = audioCtx.createGain();
+      feedbackGain.gain.value = 0.35;
+
+      wetGain = audioCtx.createGain();
+      wetGain.gain.value = 0.25;
+
+      masterGain = audioCtx.createGain();
+      masterGain.gain.value = 0.85;
+
+      compressor = audioCtx.createDynamicsCompressor();
+      compressor.threshold.value = -14;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.003;
+      compressor.release.value = 0.18;
+
+      voiceBus.connect(masterGain);
+      voiceBus.connect(delayNode);
+      delayNode.connect(feedbackFilter);
+      feedbackFilter.connect(feedbackGain);
+      feedbackGain.connect(delayNode);
+      delayNode.connect(wetGain);
+      wetGain.connect(masterGain);
+      masterGain.connect(compressor);
+      compressor.connect(audioCtx.destination);
+    }
+
+    function createKarplusStrongBuffer(freq) {
+      if (!audioCtx) return null;
+      const sampleRate = audioCtx.sampleRate;
+      const durationSec = Math.min(2.6, Math.max(1.3, 2.3 - (freq - 82) / 700));
+      const totalSamples = Math.floor(sampleRate * durationSec);
+      const buffer = audioCtx.createBuffer(1, totalSamples, sampleRate);
+      const output = buffer.getChannelData(0);
+
+      const periodFloat = sampleRate / freq;
+      const delayLen = Math.max(2, Math.floor(periodFloat));
+      const frac = periodFloat - delayLen;
+      const oneMinusFrac = 1 - frac;
+
+      const ring = new Float32Array(delayLen);
+      let prevNoise = 0;
+      const noiseAlpha = 0.85;
+      let dcSum = 0;
+      for (let i = 0; i < delayLen; i++) {
+        const raw = Math.random() * 2 - 1;
+        prevNoise += noiseAlpha * (raw - prevNoise);
+        ring[i] = prevNoise;
+        dcSum += prevNoise;
+      }
+      const dcMean = dcSum / delayLen;
+      for (let i = 0; i < delayLen; i++) {
+        ring[i] -= dcMean;
+      }
+
+      const baseDecay = 0.9925 + (1 - Math.min(1, freq / 900)) * 0.0052;
+      const brightBlend = 0.6;
+      const invBrightBlend = 1 - brightBlend;
+      const fadeStart = totalSamples - 1800;
+      let idx = 0;
+      let prevOut = 0;
+
+      for (let i = 0; i < totalSamples; i++) {
+        const nextIdx = idx + 1 >= delayLen ? 0 : idx + 1;
+        const curr = ring[idx];
+        const next = ring[nextIdx];
+
+        const sample = curr * oneMinusFrac + next * frac;
+
+        let env = 1;
+        if (i < 130) env = i / 130;
+        else if (i > fadeStart) env = (totalSamples - i) / 1800;
+
+        output[i] = sample * env;
+
+        const avg = (curr * brightBlend + next * invBrightBlend) * baseDecay;
+        const filtered = avg * 0.96 + prevOut * 0.04;
+        ring[idx] = filtered;
+        prevOut = filtered;
+
+        idx = nextIdx;
+      }
+
+      return buffer;
+    }
+
+    function playStringBuffer(str, velocityPxPerSec) {
+      if (!audioCtx) return;
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      if (!str.buffer) {
+        str.buffer = createKarplusStrongBuffer(str.freq);
+        if (!str.buffer) return;
+      }
+
+      const velNorm = Math.min(1, Math.max(0.15, (velocityPxPerSec - 600) / 2600));
+      const gainLevel = 0.25 + velNorm * 0.75;
+      const cutoffHz = 1100 + velNorm * 6900;
+
+      const src = audioCtx.createBufferSource();
+      src.buffer = str.buffer;
+
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = cutoffHz;
+
+      const gain = audioCtx.createGain();
+      gain.gain.value = gainLevel;
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(voiceBus);
+
+      src.onended = () => {
+        try {
+          src.disconnect();
+          filter.disconnect();
+          gain.disconnect();
+        } catch (_) {}
+      };
+      src.start();
+    }
+
+    function computePitchFromLength(lenPx) {
+      const ratio = lenPx / Math.max(1, viewW);
+      const clamped = Math.min(0.90, Math.max(0.15, ratio));
+      const t = (clamped - 0.15) / (0.90 - 0.15);
+      const midi = Math.round(76 - t * (76 - 40));
+      const freq = 440 * Math.pow(2, (midi - 69) / 12);
+      const noteName = NOTE_NAMES[midi % 12] + (Math.floor(midi / 12) - 1);
+      return { midi, freq, noteName };
+    }
+
+    // ---- Canvas & Coordinate Mapping ----
+    const coverTransform = { renderW: viewW, renderH: viewH, offsetX: 0, offsetY: 0 };
+
+    function resizeCanvas() {
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      // Cap DPR at 1.5 to cut fill-rate dramatically on Retina/mobile screens while staying sharp
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.round(viewW * dpr);
+      canvas.height = Math.round(viewH * dpr);
+      canvas.style.width = `${viewW}px`;
+      canvas.style.height = `${viewH}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      canvasWasEmpty = false;
+    }
+    window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("orientationchange", () => setTimeout(resizeCanvas, 150));
+    resizeCanvas();
+
+    function updateVideoCoverTransform() {
+      const vw = video.videoWidth || viewW;
+      const vh = video.videoHeight || viewH;
+      const videoRatio = vw / vh;
+      const viewRatio = viewW / viewH;
+
+      if (viewRatio > videoRatio) {
+        coverTransform.renderW = viewW;
+        coverTransform.renderH = viewW / videoRatio;
+        coverTransform.offsetX = 0;
+        coverTransform.offsetY = (viewH - coverTransform.renderH) * 0.5;
+      } else {
+        coverTransform.renderH = viewH;
+        coverTransform.renderW = viewH * videoRatio;
+        coverTransform.offsetX = (viewW - coverTransform.renderW) * 0.5;
+        coverTransform.offsetY = 0;
+      }
+      return coverTransform;
+    }
+
+    // ---- State ----
+    const trackedHands = [null, null];
+    let prevPinchCount = 0;
+    let lastGapLogTime = 0;
+
+    const strings = [];
+    let colorCursor = 0;
+    let creatingString = null;
+
+    const particles = [];
+
+    function spawnParticles(x, y, color, intensity) {
+      const count = Math.min(20, MAX_PARTICLES - particles.length);
+      for (let i = 0; i < count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = (60 + Math.random() * 220) * (0.7 + intensity * 0.7);
+        particles.push({
+          x,
+          y,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: 10 + Math.random() * 14,
+          life: 1,
+          decay: 1.8 + Math.random() * 1.4,
+          color
+        });
+      }
+    }
+
+    function clearAllStrings() {
+      strings.length = 0;
+      creatingString = null;
+      colorCursor = 0;
+      addLog("cleared all strings");
+    }
+
+    clearBtn.addEventListener("click", clearAllStrings);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "c" || e.key === "C") {
+        clearAllStrings();
+      }
+    });
+
+    function segmentIntersection(ax, ay, bx, by, cx, cy, dx, dy) {
+      const rX = bx - ax;
+      const rY = by - ay;
+      const sX = dx - cx;
+      const sY = dy - cy;
+      const denom = rX * sY - rY * sX;
+      if (Math.abs(denom) < 1e-6) return null;
+
+      const qpx = cx - ax;
+      const qpy = cy - ay;
+      const t = (qpx * sY - qpy * sX) / denom;
+      const u = (qpx * rY - qpy * rX) / denom;
+
+      if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+        return {
+          x: ax + t * rX,
+          y: ay + t * rY,
+          u
+        };
+      }
+      return null;
+    }
+
+    function updateTrackedHands(rawHands, now, detectDtSec) {
+      const transform = updateVideoCoverTransform();
+      const detected = rawHands.map((landmarks) => {
+        const screenPts = new Array(21);
+        for (let i = 0; i < 21; i++) {
+          const lm = landmarks[i];
+          screenPts[i] = {
+            x: (1 - lm.x) * transform.renderW + transform.offsetX,
+            y: lm.y * transform.renderH + transform.offsetY
+          };
+        }
+        const wrist = screenPts[0];
+        const pinchDist = Math.hypot(
+          landmarks[4].x - landmarks[8].x,
+          landmarks[4].y - landmarks[8].y
+        );
+        const isPinching = pinchDist < PINCH_THRESHOLD;
+        const pinchPoint = {
+          x: (screenPts[4].x + screenPts[8].x) * 0.5,
+          y: (screenPts[4].y + screenPts[8].y) * 0.5
+        };
+        return {
+          screenPts,
+          wrist,
+          pinchDist,
+          isPinching,
+          pinchPoint
+        };
+      });
+
+      const assignedSlots = [null, null];
+      const usedDetected = [false, false];
+
+      for (let s = 0; s < 2; s++) {
+        if (!trackedHands[s]) continue;
+        let bestIdx = -1;
+        let bestDist = 260;
+        for (let d = 0; d < detected.length; d++) {
+          if (usedDetected[d]) continue;
+          const dist = Math.hypot(
+            trackedHands[s].wrist.x - detected[d].wrist.x,
+            trackedHands[s].wrist.y - detected[d].wrist.y
+          );
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestIdx = d;
+          }
+        }
+        if (bestIdx !== -1) {
+          assignedSlots[s] = detected[bestIdx];
+          usedDetected[bestIdx] = true;
+        }
+      }
+
+      for (let d = 0; d < detected.length; d++) {
+        if (usedDetected[d]) continue;
+        const emptySlot = assignedSlots[0] === null ? 0 : assignedSlots[1] === null ? 1 : -1;
+        if (emptySlot !== -1) {
+          assignedSlots[emptySlot] = detected[d];
+          usedDetected[d] = true;
+        }
+      }
+
+      for (let s = 0; s < 2; s++) {
+        const curr = assignedSlots[s];
+        if (!curr) {
+          trackedHands[s] = null;
+          continue;
+        }
+        const prev = trackedHands[s];
+        if (!prev) {
+          const renderPts = new Array(21);
+          for (let i = 0; i < 21; i++) {
+            renderPts[i] = { x: curr.screenPts[i].x, y: curr.screenPts[i].y };
+          }
+          trackedHands[s] = {
+            screenPts: curr.screenPts,
+            renderPts,
+            prevTipPts: null,
+            wrist: curr.wrist,
+            pinchDist: curr.pinchDist,
+            isPinching: curr.isPinching,
+            pinchPoint: curr.pinchPoint,
+            lastSeen: now
+          };
+        } else {
+          if (!prev.prevTipPts) prev.prevTipPts = {};
+          for (let k = 0; k < FINGERTIP_INDICES.length; k++) {
+            const tipIdx = FINGERTIP_INDICES[k];
+            const prevSrc = prev.screenPts[tipIdx];
+            if (!prev.prevTipPts[tipIdx]) {
+              prev.prevTipPts[tipIdx] = { x: prevSrc.x, y: prevSrc.y };
+            } else {
+              prev.prevTipPts[tipIdx].x = prevSrc.x;
+              prev.prevTipPts[tipIdx].y = prevSrc.y;
+            }
+          }
+
+          for (let i = 0; i < 21; i++) {
+            prev.screenPts[i].x += (curr.screenPts[i].x - prev.screenPts[i].x) * DETECT_LERP_FACTOR;
+            prev.screenPts[i].y += (curr.screenPts[i].y - prev.screenPts[i].y) * DETECT_LERP_FACTOR;
+          }
+
+          prev.wrist = prev.screenPts[0];
+          prev.pinchDist = curr.pinchDist;
+          prev.isPinching = curr.isPinching;
+          prev.pinchPoint.x = (prev.screenPts[4].x + prev.screenPts[8].x) * 0.5;
+          prev.pinchPoint.y = (prev.screenPts[4].y + prev.screenPts[8].y) * 0.5;
+          prev.lastSeen = now;
+        }
+      }
+
+      processGesturesAndPlucks(now, detectDtSec);
+    }
+
+    function processGesturesAndPlucks(now, dtSec) {
+      const h0 = trackedHands[0];
+      const h1 = trackedHands[1];
+
+      const pinchCount = (h0 && h0.isPinching ? 1 : 0) + (h1 && h1.isPinching ? 1 : 0);
+      if (pinchCount > prevPinchCount) {
+        addLog("pinch");
+      }
+      prevPinchCount = pinchCount;
+
+      if (h0 && h1 && h0.isPinching && h1.isPinching) {
+        if (strings.length < MAX_STRINGS) {
+          const p1 = h0.pinchPoint;
+          const p2 = h1.pinchPoint;
+          const lenPx = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+          const pitch = computePitchFromLength(lenPx);
+
+          if (!creatingString) {
+            const normGap = (lenPx / Math.max(1, viewW)).toFixed(2);
+            if (now - lastGapLogTime > 300) {
+              addLog(`fingers touch, gap ${normGap}`);
+              lastGapLogTime = now;
+            }
+          }
+
+          creatingString = {
+            x1: p1.x,
+            y1: p1.y,
+            x2: p2.x,
+            y2: p2.y,
+            lenPx,
+            midi: pitch.midi,
+            freq: pitch.freq,
+            noteName: pitch.noteName,
+            color: STRING_PALETTE[colorCursor % STRING_PALETTE.length]
+          };
+        }
+      } else if (creatingString) {
+        if (creatingString.lenPx > MIN_STRING_PX && strings.length < MAX_STRINGS) {
+          const locked = {
+            id: strings.length + 1,
+            x1: creatingString.x1,
+            y1: creatingString.y1,
+            x2: creatingString.x2,
+            y2: creatingString.y2,
+            midi: creatingString.midi,
+            freq: creatingString.freq,
+            noteName: creatingString.noteName,
+            color: creatingString.color,
+            buffer: createKarplusStrongBuffer(creatingString.freq),
+            lastPluckTime: 0,
+            vibStartTime: now,
+            vibAmplitude: 10,
+            vibU: 0.5,
+            flashIntensity: 0.6
+          };
+          strings.push(locked);
+          colorCursor++;
+          addLog(`string ${locked.id} is ${locked.noteName}`);
+          playStringBuffer(locked, 1100);
+        }
+        creatingString = null;
+      }
+
+      if (dtSec > 0 && strings.length > 0) {
+        for (let s = 0; s < 2; s++) {
+          const hand = trackedHands[s];
+          if (!hand || !hand.prevTipPts) continue;
+
+          for (let k = 0; k < FINGERTIP_INDICES.length; k++) {
+            const tipIdx = FINGERTIP_INDICES[k];
+            const prevPt = hand.prevTipPts[tipIdx];
+            const currPt = hand.screenPts[tipIdx];
+            const distPx = Math.hypot(currPt.x - prevPt.x, currPt.y - prevPt.y);
+            const velocity = distPx / dtSec;
+            if (velocity <= PLUCK_VELOCITY_THRESHOLD) continue;
+
+            for (let i = 0; i < strings.length; i++) {
+              const str = strings[i];
+              if (now - str.lastPluckTime < PLUCK_COOLDOWN_MS) continue;
+
+              const hit = segmentIntersection(
+                prevPt.x, prevPt.y,
+                currPt.x, currPt.y,
+                str.x1, str.y1,
+                str.x2, str.y2
+              );
+
+              if (hit) {
+                str.lastPluckTime = now;
+                str.vibStartTime = now;
+                const intensity = Math.min(1, (velocity - PLUCK_VELOCITY_THRESHOLD) / 2300);
+                str.vibAmplitude = 12 + intensity * 26;
+                str.vibU = hit.u;
+                str.flashIntensity = 0.55 + intensity * 0.45;
+
+                playStringBuffer(str, velocity);
+                spawnParticles(hit.x, hit.y, str.color.glow, intensity);
+                addLog(`flick ${Math.round(velocity)} px/s - play ${str.noteName}`);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // ---- Fast Zero-ShadowBlur Canvas 2D Rendering ----
+    function drawHand(hand, renderDtSec) {
+      const target = hand.screenPts;
+      const pts = hand.renderPts;
+      const alpha = 1 - Math.exp(-RENDER_SMOOTH_SPEED * renderDtSec);
+
+      for (let i = 0; i < 21; i++) {
+        pts[i].x += (target[i].x - pts[i].x) * alpha;
+        pts[i].y += (target[i].y - pts[i].y) * alpha;
+      }
+
+      ctx.strokeStyle = "#ff2a2a";
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      for (let i = 0; i < HAND_CONNECTIONS.length; i++) {
+        const pair = HAND_CONNECTIONS[i];
+        const a = pts[pair[0]];
+        const b = pts[pair[1]];
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+      }
+      ctx.stroke();
+
+      // Single batched path for all 21 joints instead of 21 separate fill() calls
+      ctx.fillStyle = "#aaff00";
+      ctx.beginPath();
+      for (let i = 0; i < 21; i++) {
+        const p = pts[i];
+        ctx.moveTo(p.x + 3, p.y);
+        ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+
+    function drawGlowingString(x1, y1, x2, y2, color, noteName, vibOffset, flash, isPreview) {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+
+      const midX = (x1 + x2) * 0.5 + nx * vibOffset;
+      const midY = (y1 + y2) * 0.5 + ny * vibOffset;
+
+      ctx.lineCap = "round";
+
+      // Outer wide soft halo (replaces expensive shadowBlur: 42)
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(midX, midY, x2, y2);
+
+      ctx.strokeStyle = color.glow;
+      ctx.globalAlpha = (isPreview ? 0.14 : 0.18) + flash * 0.14;
+      ctx.lineWidth = (isPreview ? 14 : 18) + flash * 16;
+      ctx.stroke();
+
+      // Mid neon glow
+      ctx.globalAlpha = (isPreview ? 0.34 : 0.42) + flash * 0.25;
+      ctx.lineWidth = (isPreview ? 7 : 8) + flash * 6;
+      ctx.stroke();
+
+      // Bright core
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = flash > 0.2 ? "#ffffff" : color.core;
+      ctx.lineWidth = (isPreview ? 2.2 : 2.4) + flash * 1.6;
+      ctx.stroke();
+
+      // Pre-rendered radial glow sprites at string endpoints
+      const sprite = glowSprites.get(color.glow);
+      if (sprite) {
+        const endSize = (isPreview ? 26 : 24) + flash * 10;
+        const half = endSize * 0.5;
+        ctx.drawImage(sprite, x1 - half, y1 - half, endSize, endSize);
+        ctx.drawImage(sprite, x2 - half, y2 - half, endSize, endSize);
+      } else {
+        ctx.fillStyle = color.core;
+        ctx.beginPath();
+        ctx.arc(x1, y1, 4.5, 0, Math.PI * 2);
+        ctx.arc(x2, y2, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Crisp readable note label without shadowBlur
+      const labelX = (x1 + x2) * 0.5;
+      const labelY = (y1 + y2) * 0.5 - 18;
+      ctx.font = isPreview
+        ? "700 18px ui-monospace, SFMono-Regular, Menlo, monospace"
+        : "600 13px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.72)";
+      ctx.strokeText(noteName, labelX, labelY);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(noteName, labelX, labelY);
+    }
+
+    function updateAndDrawParticles(dtSec) {
+      if (particles.length === 0) return;
+      const drag = Math.pow(0.94, dtSec * 60);
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx * dtSec;
+        p.y += p.vy * dtSec;
+        p.vx *= drag;
+        p.vy *= drag;
+        p.life -= p.decay * dtSec;
+        if (p.life <= 0) {
+          particles.splice(i, 1);
+          continue;
+        }
+        const sprite = glowSprites.get(p.color);
+        ctx.globalAlpha = p.life;
+        if (sprite) {
+          const s = p.size * p.life;
+          const half = s * 0.5;
+          ctx.drawImage(sprite, p.x - half, p.y - half, s, s);
+        } else {
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, Math.max(1, p.size * 0.16 * p.life), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function renderFrame(now, renderDtSec) {
+      const hasContent =
+        strings.length > 0 ||
+        creatingString !== null ||
+        particles.length > 0 ||
+        trackedHands[0] !== null ||
+        trackedHands[1] !== null;
+
+      if (!hasContent) {
+        if (!canvasWasEmpty) {
+          ctx.clearRect(0, 0, viewW, viewH);
+          canvasWasEmpty = true;
+        }
+        return;
+      }
+
+      ctx.clearRect(0, 0, viewW, viewH);
+      canvasWasEmpty = false;
+
+      for (let i = 0; i < strings.length; i++) {
+        const str = strings[i];
+        let vibOffset = 0;
+        let flash = 0;
+        const elapsed = now - str.vibStartTime;
+        if (str.vibStartTime > 0 && elapsed < VIBRATION_DURATION_MS) {
+          const progress = elapsed / VIBRATION_DURATION_MS;
+          const decay = (1 - progress) * (1 - progress);
+          vibOffset = Math.sin(elapsed * 0.085) * str.vibAmplitude * decay;
+          flash = str.flashIntensity * (1 - progress);
+        }
+        drawGlowingString(
+          str.x1, str.y1, str.x2, str.y2,
+          str.color, str.noteName, vibOffset, flash, false
+        );
+      }
+
+      if (creatingString) {
+        drawGlowingString(
+          creatingString.x1, creatingString.y1,
+          creatingString.x2, creatingString.y2,
+          creatingString.color, creatingString.noteName,
+          0, 0.35, true
+        );
+      }
+
+      updateAndDrawParticles(renderDtSec);
+
+      for (let s = 0; s < 2; s++) {
+        if (trackedHands[s]) {
+          drawHand(trackedHands[s], renderDtSec);
+        }
+      }
+    }
+
+    // ---- Adaptive Input Scaling for MediaPipe ----
+    function getInferenceInput() {
+      const maxDim = INFER_TIERS[inferTierIdx];
+      if (maxDim === 0) return video;
+
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return video;
+
+      const scale = Math.min(1, maxDim / Math.max(vw, vh));
+      const targetW = Math.max(64, Math.round(vw * scale));
+      const targetH = Math.max(64, Math.round(vh * scale));
+
+      if (inferCanvas.width !== targetW || inferCanvas.height !== targetH) {
+        inferCanvas.width = targetW;
+        inferCanvas.height = targetH;
+      }
+      inferCtx.drawImage(video, 0, 0, targetW, targetH);
+      return inferCanvas;
+    }
+
+    function adaptPerformance(detectMs) {
+      detectSamples++;
+      avgDetectMs = detectSamples === 1 ? detectMs : avgDetectMs * 0.8 + detectMs * 0.2;
+
+      // Only adapt after a few warmup inferences
+      if (detectSamples < 6) return;
+
+      if (avgDetectMs > 38) {
+        slowStreak++;
+        fastStreak = 0;
+        if (slowStreak >= 5 && inferTierIdx < INFER_TIERS.length - 1) {
+          inferTierIdx++;
+          slowStreak = 0;
+          avgDetectMs = detectMs * 0.7;
+          addLog(`auto-scale -> ${INFER_TIERS[inferTierIdx]}p`);
+        }
+      } else if (avgDetectMs < 18 && activeDelegate === "GPU") {
+        fastStreak++;
+        slowStreak = 0;
+        if (fastStreak >= 45 && inferTierIdx > 0) {
+          inferTierIdx--;
+          fastStreak = 0;
+          addLog(inferTierIdx === 0 ? "auto-scale -> full" : `auto-scale -> ${INFER_TIERS[inferTierIdx]}p`);
+        }
+      } else {
+        slowStreak = 0;
+        fastStreak = 0;
+      }
+    }
+
+    async function fallbackToCpuDelegate(reason) {
+      if (switchingDelegate || activeDelegate === "CPU") return;
+      switchingDelegate = true;
+      addLog(`GPU issue, switching to CPU`);
+      try {
+        if (handLandmarker) {
+          try { handLandmarker.close(); } catch (_) {}
+          handLandmarker = null;
+        }
+        handLandmarker = await HandLandmarker.createFromOptions(visionInstance, {
+          baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.45,
+          minHandPresenceConfidence: 0.4,
+          minTrackingConfidence: 0.35
+        });
+        activeDelegate = "CPU";
+        inferTierIdx = 2; // 320p immediately on CPU for much higher FPS
+        avgDetectMs = 0;
+        detectSamples = 0;
+        slowStreak = 0;
+        addLog(`CPU mode active (${reason || "fallback"})`);
+      } catch (err) {
+        addLog(`CPU fallback error: ${err && err.message ? err.message : "unknown"}`);
+      } finally {
+        switchingDelegate = false;
+      }
+    }
+
+    // ---- Decoupled Render Loop (60+ FPS) & Hand Tracking ----
+    function loop(now) {
+      if (!isRunning) return;
+      requestAnimationFrame(loop);
+
+      const renderDtSec = Math.min(0.1, Math.max(0.001, (now - lastRenderTime) / 1000));
+      lastRenderTime = now;
+      renderFrames++;
+
+      if (
+        handLandmarker &&
+        !switchingDelegate &&
+        video.readyState >= 2 &&
+        video.videoWidth > 0 &&
+        video.currentTime !== lastVideoTime &&
+        now >= detectNextAllowedAt
+      ) {
+        lastVideoTime = video.currentTime;
+        const detectDtSec = lastDetectTime > 0
+          ? Math.min(0.25, Math.max(0.008, (now - lastDetectTime) / 1000))
+          : renderDtSec;
+        lastDetectTime = now;
+
+        const ts = now <= lastDetectTimestamp ? lastDetectTimestamp + 1 : now;
+        lastDetectTimestamp = ts;
+
+        const t0 = performance.now();
+        let results = null;
+        try {
+          const input = getInferenceInput();
+          results = handLandmarker.detectForVideo(input, ts);
+        } catch (err) {
+          if (activeDelegate === "GPU") {
+            fallbackToCpuDelegate("runtime error");
+          } else {
+            addLog("detect error: " + (err && err.message ? err.message : "unknown"));
+          }
+        }
+        const detectMs = performance.now() - t0;
+
+        if (results) {
+          detectFrames++;
+          adaptPerformance(detectMs);
+          const rawHands = results.landmarks || [];
+          updateTrackedHands(rawHands, now, detectDtSec);
+        }
+
+        // Yield breathing room only when inference is heavy so the browser stays responsive
+        const yieldMs = avgDetectMs > 40 ? 12 : avgDetectMs > 22 ? 6 : 0;
+        detectNextAllowedAt = performance.now() + yieldMs;
+      }
+
+      renderFrame(now, renderDtSec);
+
+      if (now - fpsLastSample >= 500) {
+        const span = now - fpsLastSample;
+        renderFps = Math.round((renderFrames * 1000) / span);
+        trackFps = Math.round((detectFrames * 1000) / span);
+        renderFrames = 0;
+        detectFrames = 0;
+        fpsLastSample = now;
+        updateDebugHeader();
+      }
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && isRunning) {
+        const now = performance.now();
+        lastRenderTime = now;
+        lastDetectTime = now;
+        fpsLastSample = now;
+        renderFrames = 0;
+        detectFrames = 0;
+      }
+    });
+
+    async function createHandLandmarker() {
+      visionInstance = await FilesetResolver.forVisionTasks(WASM_URL);
+      try {
+        const lm = await HandLandmarker.createFromOptions(visionInstance, {
+          baseOptions: {
+            modelAssetPath: MODEL_URL,
+            delegate: "GPU"
+          },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.45,
+          minHandPresenceConfidence: 0.4,
+          minTrackingConfidence: 0.35
+        });
+        activeDelegate = "GPU";
+        inferTierIdx = 0;
+        return lm;
+      } catch (_) {
+        const lm = await HandLandmarker.createFromOptions(visionInstance, {
+          baseOptions: {
+            modelAssetPath: MODEL_URL,
+            delegate: "CPU"
+          },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.45,
+          minHandPresenceConfidence: 0.4,
+          minTrackingConfidence: 0.35
+        });
+        activeDelegate = "CPU";
+        inferTierIdx = 2; // Start at 320p on CPU for smooth tracking
+        return lm;
+      }
+    }
+
+    async function openCameraStream() {
+      const constraintTiers = [
+        {
+          video: {
+            facingMode: "user",
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 60 }
+          },
+          audio: false
+        },
+        {
+          video: {
+            facingMode: "user",
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          },
+          audio: false
+        },
+        {
+          video: { facingMode: "user" },
+          audio: false
+        }
+      ];
+
+      let lastErr = null;
+      for (const constraints of constraintTiers) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+            throw err;
+          }
+        }
+      }
+      throw lastErr || new Error("Unable to access camera.");
+    }
+
+    startBtn.addEventListener("click", async () => {
+      errorMsg.textContent = "";
+      startBtn.disabled = true;
+      startBtn.textContent = "Starting Camera...";
+
+      try {
+        initAudio();
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("Camera API is not supported in this browser.");
+        }
+
+        activeStream = await openCameraStream();
+        video.srcObject = activeStream;
+        await video.play();
+
+        startBtn.textContent = "Loading Hand Model...";
+        handLandmarker = await createHandLandmarker();
+
+        resizeCanvas();
+        startScreen.classList.add("hidden");
+        hud.classList.add("visible");
+        addLog(`cam ${video.videoWidth}x${video.videoHeight} | ${activeDelegate}`);
+
+        isRunning = true;
+        const now = performance.now();
+        lastRenderTime = now;
+        lastDetectTime = 0;
+        fpsLastSample = now;
+        requestAnimationFrame(loop);
+      } catch (err) {
+        startBtn.disabled = false;
+        startBtn.textContent = "Start Camera";
+        if (activeStream) {
+          activeStream.getTracks().forEach((t) => t.stop());
+          activeStream = null;
+        }
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          errorMsg.textContent =
+            "Camera permission was denied. Please allow camera access in your browser settings and try again.";
+        } else if (err && err.name === "NotFoundError") {
+          errorMsg.textContent =
+            "No camera was found on this device. Connect a webcam and try again.";
+        } else {
+          errorMsg.textContent =
+            (err && err.message) || "Unable to start camera or load hand tracking model.";
+        }
+      }
+    });
+  </script>
+</body>
+</html>
