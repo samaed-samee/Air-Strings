@@ -70,7 +70,7 @@
       position: absolute;
       top: max(14px, env(safe-area-inset-top));
       left: max(14px, env(safe-area-inset-left));
-      max-width: calc(100vw - 185px);
+      max-width: calc(100vw - 235px);
       padding: 8px 14px;
       border-radius: 999px;
       background: rgba(10, 10, 16, 0.78);
@@ -87,12 +87,16 @@
       right: max(14px, env(safe-area-inset-right));
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       pointer-events: auto;
     }
 
     .hud-btn {
-      padding: 8px 13px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      padding: 8px 12px;
       border-radius: 999px;
       background: rgba(10, 10, 16, 0.82);
       border: 1px solid rgba(255, 255, 255, 0.22);
@@ -116,6 +120,15 @@
     #hands-btn.fast {
       border-color: rgba(170, 255, 0, 0.55);
       color: #c8ff5a;
+    }
+
+    @media (max-width: 560px) {
+      #instruction-pill {
+        top: max(54px, calc(env(safe-area-inset-top) + 42px));
+        max-width: calc(100vw - 28px);
+        font-size: 11px;
+        padding: 6px 12px;
+      }
     }
 
     #debug-panel {
@@ -176,6 +189,36 @@
 
     #start-screen.hidden {
       display: none;
+    }
+
+    .app-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .switch-link {
+      padding: 7px 15px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.72);
+      text-decoration: none;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .switch-link:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .switch-link.active {
+      background: #fff;
+      color: #000;
     }
 
     #start-title {
@@ -241,8 +284,9 @@
   <div id="hud">
     <div id="instruction-pill">Pinch both hands to create a string. Flick across it to play.</div>
     <div id="hud-actions">
+      <a class="hud-btn" href="./hand-globe.html" title="Switch to Hand Globe">Globe</a>
       <button id="hands-btn" class="hud-btn" type="button" title="Toggle 2-hand creation mode or faster 1-hand play mode">2H</button>
-      <button id="clear-btn" class="hud-btn" type="button">Clear Strings</button>
+      <button id="clear-btn" class="hud-btn" type="button">Clear</button>
     </div>
     <div id="debug-panel">
       <div id="debug-header">live | -- fps | track -- | strings 0</div>
@@ -251,6 +295,10 @@
   </div>
 
   <div id="start-screen">
+    <nav class="app-switcher" aria-label="Switch hand tracking app">
+      <a class="switch-link active" href="./index.html" aria-current="page">Air Strings</a>
+      <a class="switch-link" href="./hand-globe.html">Hand Globe</a>
+    </nav>
     <h1 id="start-title">Air Strings</h1>
     <p id="start-subtitle">
       Pinch thumb and index finger on both hands to stretch a virtual harp string in mid-air.

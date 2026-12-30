@@ -1,0 +1,1275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Hand Globe — Computer Vision 101</title>
+  <meta name="description" content="Hold a 3D Earth globe between your hands, resize it with two-hand pinches, and spin it with a peace-sign swipe. Powered by MediaPipe and Three.js." />
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: #000;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      color: #fff;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+      touch-action: none;
+    }
+
+    #webcam {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1) translateZ(0);
+      will-change: transform;
+      z-index: 1;
+      background: #000;
+    }
+
+    #globe-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 2;
+      pointer-events: none;
+      transform: translateZ(0);
+    }
+
+    #skeleton-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 3;
+      pointer-events: none;
+      transform: translateZ(0);
+    }
+
+    .hud {
+      position: fixed;
+      inset: 0;
+      z-index: 4;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.3s ease;
+    }
+
+    .hud.visible {
+      opacity: 1;
+    }
+
+    /* Avoid backdrop-filter over live <video> — forces costly full-frame GPU blur every frame */
+    .pill {
+      background: rgba(8, 10, 14, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 999px;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      padding: 7px 14px;
+      line-height: 1.2;
+      white-space: nowrap;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #fps-pill {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      left: max(16px, env(safe-area-inset-left));
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.92);
+    }
+
+    #hud-actions {
+      position: fixed;
+      top: max(16px, env(safe-area-inset-top));
+      right: max(16px, env(safe-area-inset-right));
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      pointer-events: auto;
+    }
+
+    .action-btn {
+      cursor: pointer;
+      font-size: 12px;
+      padding: 7px 13px;
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.12s ease;
+    }
+
+    .action-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      border-color: rgba(255, 255, 255, 0.34);
+    }
+
+    .action-btn:active {
+      transform: scale(0.96);
+    }
+
+    #status-pill {
+      position: fixed;
+      bottom: max(22px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 9px 18px;
+      font-size: 14px;
+      max-width: calc(100vw - 32px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #start-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 10;
+      background: #000;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      gap: 20px;
+      transition: opacity 0.35s ease;
+    }
+
+    #start-screen.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .app-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .switch-link {
+      padding: 7px 15px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.72);
+      text-decoration: none;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .switch-link:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.1);
+    }
+
+    .switch-link.active {
+      background: #fff;
+      color: #000;
+    }
+
+    .start-content {
+      max-width: 440px;
+      width: 100%;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .start-title {
+      font-size: clamp(32px, 6vw, 44px);
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+    }
+
+    .start-subtitle {
+      font-size: clamp(15px, 2.8vw, 18px);
+      color: rgba(255, 255, 255, 0.72);
+      font-weight: 400;
+    }
+
+    .instructions {
+      margin: 10px 0 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 14px;
+      color: rgba(255, 255, 255, 0.58);
+      line-height: 1.45;
+    }
+
+    .instructions strong {
+      color: rgba(255, 255, 255, 0.9);
+      font-weight: 500;
+    }
+
+    #start-btn {
+      margin-top: 6px;
+      padding: 13px 30px;
+      border-radius: 999px;
+      border: none;
+      background: #fff;
+      color: #000;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      transition: transform 0.14s ease, opacity 0.18s ease;
+    }
+
+    #start-btn:hover {
+      opacity: 0.9;
+    }
+
+    #start-btn:active {
+      transform: scale(0.97);
+    }
+
+    #start-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+      transform: none;
+    }
+
+    #error-msg {
+      min-height: 20px;
+      font-size: 13px;
+      color: #ff7b7b;
+      line-height: 1.4;
+      max-width: 380px;
+    }
+  </style>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <video id="webcam" autoplay playsinline muted></video>
+  <canvas id="globe-canvas"></canvas>
+  <canvas id="skeleton-canvas"></canvas>
+
+  <div id="hud" class="hud">
+    <div id="fps-pill" class="pill">-- fps | track --</div>
+    <div id="hud-actions">
+      <a class="pill action-btn" href="./index.html" title="Switch to Air Strings">Air Strings</a>
+      <button id="reset-btn" class="pill action-btn" type="button" title="Reset globe (R)">Reset</button>
+    </div>
+    <div id="status-pill" class="pill">Pinch both hands close together</div>
+  </div>
+
+  <div id="start-screen">
+    <nav class="app-switcher" aria-label="Switch hand tracking app">
+      <a class="switch-link" href="./index.html">Air Strings</a>
+      <a class="switch-link active" href="./hand-globe.html" aria-current="page">Hand Globe</a>
+    </nav>
+    <div class="start-content">
+      <h1 class="start-title">Hand Globe</h1>
+      <p class="start-subtitle">Hold the Earth between your hands</p>
+      <div class="instructions">
+        <div><strong>1. Spawn:</strong> Pinch both hands close together, then pull them apart.</div>
+        <div><strong>2. Move &amp; Resize:</strong> Pinch with both hands to position and scale the globe.</div>
+        <div><strong>3. Spin:</strong> Make a peace sign with one hand and swipe left or right.</div>
+      </div>
+      <button id="start-btn" type="button">Start Camera</button>
+      <div id="error-msg" role="alert"></div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from "three";
+
+    const MP_VERSION = "0.10.14";
+    const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+    const WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`;
+    const CJS_BUNDLE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/vision_bundle.cjs`;
+    const ESM_BUNDLE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+    const EARTH_TEXTURE_URL = "https://threejs.org/examples/textures/planets/earth_atmos_2048.jpg";
+
+    const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+      Math.min(window.innerWidth, window.innerHeight) < 700;
+
+    const HAND_CONNECTIONS = [
+      [0, 1], [1, 2], [2, 3], [3, 4],
+      [0, 5], [5, 6], [6, 7], [7, 8],
+      [5, 9], [9, 10], [10, 11], [11, 12],
+      [9, 13], [13, 14], [14, 15], [15, 16],
+      [13, 17], [17, 18], [18, 19], [19, 20],
+      [0, 17]
+    ];
+
+    const LEFT_COLOR = "rgb(65,255,185)";
+    const RIGHT_COLOR = "rgb(210,160,255)";
+
+    const PINCH_START_RATIO = 0.35;
+    const PINCH_END_RATIO = 0.50;
+    const ARM_DISTANCE = 0.18;
+    const SPAWN_DISTANCE = 0.25;
+    const GLOBE_LERP_SPEED = 18;
+    const SWIPE_GAIN = 6;
+    const MAX_SPIN_SPEED = 4.5;
+    const GLOBE_TILT_X = 0.18;
+
+    const INFER_TIERS = [384, 320, 256, 192];
+
+    const video = document.getElementById("webcam");
+    const globeCanvas = document.getElementById("globe-canvas");
+    const skeletonCanvas = document.getElementById("skeleton-canvas");
+    const ctx = skeletonCanvas.getContext("2d", { alpha: true });
+
+    const startScreen = document.getElementById("start-screen");
+    const startBtn = document.getElementById("start-btn");
+    const errorMsg = document.getElementById("error-msg");
+    const hud = document.getElementById("hud");
+    const fpsPill = document.getElementById("fps-pill");
+    const statusPill = document.getElementById("status-pill");
+    const resetBtn = document.getElementById("reset-btn");
+
+    // --- Three.js Setup ---
+    const renderer = new THREE.WebGLRenderer({
+      canvas: globeCanvas,
+      alpha: true,
+      antialias: !IS_MOBILE,
+      powerPreference: "high-performance"
+    });
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -2000, 2000);
+    camera.position.z = 1000;
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.48);
+    scene.add(ambientLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfffcf5, 1.85);
+    dirLight.position.set(1.4, 0.9, 1.15);
+    scene.add(dirLight);
+
+    const globeGroup = new THREE.Group();
+    globeGroup.visible = false;
+    scene.add(globeGroup);
+
+    const textureLoader = new THREE.TextureLoader();
+    textureLoader.setCrossOrigin("anonymous");
+    const earthTexture = textureLoader.load(EARTH_TEXTURE_URL);
+    earthTexture.colorSpace = THREE.SRGBColorSpace;
+    earthTexture.anisotropy = Math.min(IS_MOBILE ? 4 : 8, renderer.capabilities.getMaxAnisotropy());
+
+    const segW = IS_MOBILE ? 36 : 56;
+    const segH = IS_MOBILE ? 24 : 40;
+    const earthGeo = new THREE.SphereGeometry(1, segW, segH);
+    const earthMat = new THREE.MeshStandardMaterial({
+      map: earthTexture,
+      roughness: 0.78,
+      metalness: 0.04
+    });
+    const earthMesh = new THREE.Mesh(earthGeo, earthMat);
+    earthMesh.rotation.x = GLOBE_TILT_X;
+    globeGroup.add(earthMesh);
+
+    const atmosphereGeo = new THREE.SphereGeometry(1, segW, segH);
+    const atmosphereMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(0x4ea8ff) }
+      },
+      vertexShader: `
+        varying vec3 vNormal;
+        void main() {
+          vNormal = normalize(normalMatrix * normal);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        varying vec3 vNormal;
+        void main() {
+          float intensity = pow(clamp(0.58 - dot(vNormal, vec3(0.0, 0.0, 1.0)), 0.0, 1.0), 3.2);
+          gl_FragColor = vec4(uColor, intensity * 0.42);
+        }
+      `,
+      side: THREE.BackSide,
+      blending: THREE.AdditiveBlending,
+      transparent: true,
+      depthWrite: false
+    });
+    const atmosphereMesh = new THREE.Mesh(atmosphereGeo, atmosphereMat);
+    atmosphereMesh.scale.setScalar(1.12);
+    globeGroup.add(atmosphereMesh);
+
+    // --- Viewport & Resize ---
+    let viewW = window.innerWidth;
+    let viewH = window.innerHeight;
+    let dpr = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.25 : 1.5);
+
+    function resize() {
+      viewW = window.innerWidth;
+      viewH = window.innerHeight;
+      dpr = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.25 : 1.5);
+
+      renderer.setPixelRatio(dpr);
+      renderer.setSize(viewW, viewH, false);
+
+      camera.left = -viewW / 2;
+      camera.right = viewW / 2;
+      camera.top = viewH / 2;
+      camera.bottom = -viewH / 2;
+      camera.updateProjectionMatrix();
+
+      skeletonCanvas.width = Math.round(viewW * dpr);
+      skeletonCanvas.height = Math.round(viewH * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    window.addEventListener("resize", resize);
+    window.addEventListener("orientationchange", () => setTimeout(resize, 150));
+    resize();
+
+    // --- Tracking & App State ---
+    const captureCanvas = document.createElement("canvas");
+    const captureCtx = captureCanvas.getContext("2d", { alpha: false, willReadFrequently: false });
+
+    let inferTierIdx = IS_MOBILE ? 2 : 1;
+    let activeDelegate = "GPU";
+    let trackerMode = "W";
+    let worker = null;
+    let workerUrl = null;
+    let workerReady = false;
+    let workerBusy = false;
+    let captureInFlight = false;
+    let mainHandLandmarker = null;
+    let mainVision = null;
+    let activeStream = null;
+    let switchingDelegate = false;
+
+    let running = false;
+    let lastVideoTime = -1;
+    let lastDetectTimestamp = -1;
+    let detectNextAllowedAt = 0;
+    let avgDetectMs = 0;
+    let detectSamples = 0;
+    let slowStreak = 0;
+    let fastStreak = 0;
+
+    let latestHands = [];
+    let skeletonDirty = false;
+    const pinchState = { Left: false, Right: false };
+
+    let globeVisible = false;
+    let armed = false;
+    let hasSpawnedOnce = false;
+    let centerX = viewW / 2;
+    let centerY = viewH / 2;
+    let targetCenterX = viewW / 2;
+    let targetCenterY = viewH / 2;
+    let diameter = 220;
+    let targetDiameter = 220;
+
+    let spinSpeed = 0;
+    let prevSwipe = null;
+    let hasResizedSinceSpawn = false;
+    let lastFrameTime = performance.now();
+
+    let renderFrames = 0;
+    let detectFrames = 0;
+    let fpsLastSample = performance.now();
+    let lastFpsText = "";
+
+    function resetGlobe() {
+      globeVisible = false;
+      armed = false;
+      hasSpawnedOnce = false;
+      hasResizedSinceSpawn = false;
+      spinSpeed = 0;
+      prevSwipe = null;
+      globeGroup.visible = false;
+      updateStatus("Pinch both hands close together");
+    }
+
+    resetBtn.addEventListener("click", resetGlobe);
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "r" || e.key === "R") resetGlobe();
+    });
+
+    function updateStatus(text) {
+      if (statusPill.textContent !== text) {
+        statusPill.textContent = text;
+      }
+    }
+
+    function clamp(v, min, max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function aspectDist(a, b, aspect) {
+      const dx = (a.x - b.x) * aspect;
+      const dy = a.y - b.y;
+      return Math.hypot(dx, dy);
+    }
+
+    const cover = { renderW: viewW, renderH: viewH, offsetX: 0, offsetY: 0, aspect: 1 };
+    function updateCoverTransform() {
+      const vw = video.videoWidth || viewW;
+      const vh = video.videoHeight || viewH;
+      const videoAspect = vw / vh;
+      const viewAspect = viewW / viewH;
+
+      if (videoAspect > viewAspect) {
+        cover.renderH = viewH;
+        cover.renderW = viewH * videoAspect;
+        cover.offsetX = (viewW - cover.renderW) * 0.5;
+        cover.offsetY = 0;
+      } else {
+        cover.renderW = viewW;
+        cover.renderH = viewW / videoAspect;
+        cover.offsetX = 0;
+        cover.offsetY = (viewH - cover.renderH) * 0.5;
+      }
+      cover.aspect = videoAspect;
+      return cover;
+    }
+
+    function isPeaceSign(landmarks, aspect) {
+      const wrist = landmarks[0];
+      const indexExtended = aspectDist(landmarks[8], wrist, aspect) > aspectDist(landmarks[6], wrist, aspect);
+      const middleExtended = aspectDist(landmarks[12], wrist, aspect) > aspectDist(landmarks[10], wrist, aspect);
+      const ringFolded = aspectDist(landmarks[16], wrist, aspect) < aspectDist(landmarks[14], wrist, aspect);
+      const pinkyFolded = aspectDist(landmarks[20], wrist, aspect) < aspectDist(landmarks[18], wrist, aspect);
+      return indexExtended && middleExtended && ringFolded && pinkyFolded;
+    }
+
+    function processHands(landmarksList, handednessList, nowMs) {
+      const t = updateCoverTransform();
+      const aspect = t.aspect;
+      const detectedHands = [];
+      const seenLabels = new Set();
+
+      for (let i = 0; i < landmarksList.length; i++) {
+        const landmarks = landmarksList[i];
+        const rawLabel = handednessList?.[i]?.[0]?.categoryName || (i === 0 ? "Left" : "Right");
+        const label = rawLabel === "Left" ? "Left" : "Right";
+        seenLabels.add(label);
+
+        const p0 = landmarks[0];
+        const p4 = landmarks[4];
+        const p8 = landmarks[8];
+        const p9 = landmarks[9];
+
+        const handScale = aspectDist(p0, p9, aspect);
+        const pinchDist = aspectDist(p4, p8, aspect);
+        const pinchRatio = handScale > 1e-5 ? pinchDist / handScale : 1;
+
+        let isPinching = pinchState[label];
+        if (!isPinching && pinchRatio < PINCH_START_RATIO) isPinching = true;
+        else if (isPinching && pinchRatio > PINCH_END_RATIO) isPinching = false;
+        pinchState[label] = isPinching;
+
+        const pinchNormX = 1 - (p4.x + p8.x) * 0.5;
+        const pinchNormY = (p4.y + p8.y) * 0.5;
+        const pinchScreen = {
+          x: t.offsetX + pinchNormX * t.renderW,
+          y: t.offsetY + pinchNormY * t.renderH
+        };
+
+        const screenPoints = new Array(21);
+        for (let j = 0; j < 21; j++) {
+          const lm = landmarks[j];
+          screenPoints[j] = {
+            x: t.offsetX + (1 - lm.x) * t.renderW,
+            y: t.offsetY + lm.y * t.renderH
+          };
+        }
+
+        detectedHands.push({
+          label,
+          color: label === "Left" ? LEFT_COLOR : RIGHT_COLOR,
+          landmarks,
+          screenPoints,
+          isPinching,
+          pinchNorm: { x: pinchNormX, y: pinchNormY },
+          pinchScreen
+        });
+      }
+
+      if (!seenLabels.has("Left")) pinchState.Left = false;
+      if (!seenLabels.has("Right")) pinchState.Right = false;
+
+      latestHands = detectedHands;
+      skeletonDirty = true;
+
+      // Globe spawn & resize state machine
+      const pinchingHands = detectedHands.filter((h) => h.isPinching);
+      const bothPinching = pinchingHands.length === 2;
+
+      if (bothPinching) {
+        const h1 = pinchingHands[0];
+        const h2 = pinchingHands[1];
+        const dist = aspectDist(h1.pinchNorm, h2.pinchNorm, aspect);
+
+        if (!globeVisible && dist < ARM_DISTANCE) {
+          armed = true;
+        } else if (armed && dist > SPAWN_DISTANCE) {
+          globeVisible = true;
+          armed = false;
+          globeGroup.visible = true;
+
+          targetCenterX = (h1.pinchScreen.x + h2.pinchScreen.x) * 0.5;
+          targetCenterY = (h1.pinchScreen.y + h2.pinchScreen.y) * 0.5;
+          const minDim = Math.min(viewW, viewH);
+          targetDiameter = clamp(dist * 0.85 * viewW, 90, 0.92 * minDim);
+
+          if (!hasSpawnedOnce) {
+            centerX = targetCenterX;
+            centerY = targetCenterY;
+            diameter = targetDiameter;
+            hasSpawnedOnce = true;
+          }
+        }
+
+        if (globeVisible) {
+          targetCenterX = (h1.pinchScreen.x + h2.pinchScreen.x) * 0.5;
+          targetCenterY = (h1.pinchScreen.y + h2.pinchScreen.y) * 0.5;
+          const minDim = Math.min(viewW, viewH);
+          targetDiameter = clamp(dist * 0.85 * viewW, 90, 0.92 * minDim);
+          hasResizedSinceSpawn = true;
+        }
+
+        prevSwipe = null;
+      } else if (globeVisible) {
+        const peaceHands = detectedHands.filter((h) => isPeaceSign(h.landmarks, aspect));
+        if (peaceHands.length === 1) {
+          const hand = peaceHands[0];
+          const lm8x = 1 - hand.landmarks[8].x;
+          const lm12x = 1 - hand.landmarks[12].x;
+          const anchorX = ((lm8x + lm12x) * 0.5) * aspect;
+          const nowSec = nowMs / 1000;
+
+          if (prevSwipe && prevSwipe.label === hand.label) {
+            const dt = nowSec - prevSwipe.time;
+            const dx = anchorX - prevSwipe.x;
+
+            if (dt > 0 && dt <= 0.15) {
+              if (dx >= -0.15 && dx < 0) {
+                const velocity = dx / dt;
+                if (velocity < -0.08) {
+                  spinSpeed = clamp(SWIPE_GAIN * velocity, -MAX_SPIN_SPEED, MAX_SPIN_SPEED);
+                }
+              } else if (dx > 0 && dx <= 0.15) {
+                const velocity = dx / dt;
+                if (velocity > 0.08) {
+                  spinSpeed = clamp(SWIPE_GAIN * velocity, -MAX_SPIN_SPEED, MAX_SPIN_SPEED);
+                }
+              }
+            }
+          }
+
+          prevSwipe = { x: anchorX, time: nowSec, label: hand.label };
+        } else {
+          prevSwipe = null;
+        }
+      } else {
+        prevSwipe = null;
+      }
+
+      if (!globeVisible) {
+        updateStatus(armed ? "Now pull your hands apart" : "Pinch both hands close together");
+      } else if (bothPinching) {
+        updateStatus("Globe spawned — pinch both hands to resize");
+      } else if (hasResizedSinceSpawn) {
+        updateStatus("Peace sign and swipe left or right to spin");
+      } else {
+        updateStatus("Globe spawned — pinch both hands to resize");
+      }
+    }
+
+    function drawHandsOverlay() {
+      if (!skeletonDirty) return;
+      skeletonDirty = false;
+      ctx.clearRect(0, 0, viewW, viewH);
+
+      for (let h = 0; h < latestHands.length; h++) {
+        const { screenPoints, color, label, isPinching, pinchScreen } = latestHands[h];
+
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (let i = 0; i < screenPoints.length; i++) {
+          const pt = screenPoints[i];
+          if (pt.x < minX) minX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+
+        const pad = 18;
+        const bx = minX - pad;
+        const by = minY - pad;
+        const bw = maxX - minX + pad * 2;
+        const bh = maxY - minY + pad * 2;
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(bx, by, bw, bh);
+
+        ctx.font = "600 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        const tagW = ctx.measureText(label).width + 10;
+        const tagH = 18;
+        const tagY = Math.max(0, by - tagH);
+
+        ctx.fillStyle = "#000";
+        ctx.fillRect(bx, tagY, tagW, tagH);
+        ctx.fillStyle = "#fff";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, bx + 5, tagY + tagH * 0.5 + 0.5);
+
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        for (let i = 0; i < HAND_CONNECTIONS.length; i++) {
+          const [a, b] = HAND_CONNECTIONS[i];
+          const start = screenPoints[a];
+          const end = screenPoints[b];
+          ctx.moveTo(start.x, start.y);
+          ctx.lineTo(end.x, end.y);
+        }
+        ctx.stroke();
+
+        // Single batched fill for all 21 joints
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        for (let i = 0; i < screenPoints.length; i++) {
+          const pt = screenPoints[i];
+          ctx.moveTo(pt.x + 3.2, pt.y);
+          ctx.arc(pt.x, pt.y, 3.2, 0, Math.PI * 2);
+        }
+        ctx.fill();
+
+        if (isPinching) {
+          ctx.beginPath();
+          ctx.arc(pinchScreen.x, pinchScreen.y, 13, 0, Math.PI * 2);
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // ---- Downscaled Capture & Adaptive Delegate ----
+    function captureDownscaledVideo() {
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (!vw || !vh) return null;
+
+      const maxDim = INFER_TIERS[inferTierIdx];
+      const scale = Math.min(1, maxDim / Math.max(vw, vh));
+      const targetW = Math.max(64, Math.round(vw * scale));
+      const targetH = Math.max(64, Math.round(vh * scale));
+
+      if (captureCanvas.width !== targetW || captureCanvas.height !== targetH) {
+        captureCanvas.width = targetW;
+        captureCanvas.height = targetH;
+      }
+      captureCtx.drawImage(video, 0, 0, targetW, targetH);
+      return captureCanvas;
+    }
+
+    function adaptPerformance(detectMs) {
+      detectSamples++;
+      avgDetectMs = detectSamples === 1 ? detectMs : avgDetectMs * 0.78 + detectMs * 0.22;
+      if (detectSamples < 4) return;
+
+      if (avgDetectMs > 42) {
+        slowStreak++;
+        fastStreak = 0;
+        if (slowStreak >= 3 && inferTierIdx < INFER_TIERS.length - 1) {
+          inferTierIdx++;
+          slowStreak = 0;
+          avgDetectMs = detectMs * 0.75;
+        } else if (slowStreak >= 6 && activeDelegate === "GPU" && inferTierIdx === INFER_TIERS.length - 1) {
+          slowStreak = 0;
+          switchToCpuDelegate();
+        }
+      } else if (avgDetectMs < 20) {
+        fastStreak++;
+        slowStreak = 0;
+        if (fastStreak >= 50 && inferTierIdx > 0) {
+          inferTierIdx--;
+          fastStreak = 0;
+        }
+      } else {
+        slowStreak = 0;
+        fastStreak = 0;
+      }
+    }
+
+    function switchToCpuDelegate() {
+      if (switchingDelegate || activeDelegate === "CPU") return;
+      switchingDelegate = true;
+      avgDetectMs = 0;
+      detectSamples = 0;
+      slowStreak = 0;
+      if (trackerMode === "W" && worker) {
+        worker.postMessage({ type: "switchDelegate", delegate: "CPU" });
+      } else {
+        fallbackMainToCpu();
+      }
+    }
+
+    // ---- Classic Blob Web Worker ----
+    function buildWorkerSource() {
+      return `
+        let handLandmarker = null;
+        let activeDelegate = "GPU";
+
+        function loadVisionBundle() {
+          self.exports = {};
+          self.module = { exports: self.exports };
+          importScripts("${CJS_BUNDLE_URL}");
+          return self.exports;
+        }
+
+        async function createLandmarker(delegate) {
+          const { FilesetResolver, HandLandmarker } = self.exports;
+          const vision = await FilesetResolver.forVisionTasks("${WASM_URL}");
+          const opts = {
+            baseOptions: { modelAssetPath: "${MODEL_URL}", delegate },
+            runningMode: "VIDEO",
+            numHands: 2,
+            minHandDetectionConfidence: 0.45,
+            minHandPresenceConfidence: 0.4,
+            minTrackingConfidence: 0.35
+          };
+          if (delegate === "GPU" && typeof OffscreenCanvas !== "undefined") {
+            opts.canvas = new OffscreenCanvas(256, 256);
+          }
+          return await HandLandmarker.createFromOptions(vision, opts);
+        }
+
+        async function init(delegate) {
+          try {
+            loadVisionBundle();
+          } catch (err) {
+            self.postMessage({ type: "initError", error: String(err && err.message || err) });
+            return;
+          }
+          try {
+            handLandmarker = await createLandmarker(delegate);
+            activeDelegate = delegate;
+          } catch (_) {
+            try {
+              handLandmarker = await createLandmarker("CPU");
+              activeDelegate = "CPU";
+            } catch (err2) {
+              self.postMessage({ type: "initError", error: String(err2 && err2.message || err2) });
+              return;
+            }
+          }
+          self.postMessage({ type: "ready", delegate: activeDelegate });
+        }
+
+        self.onmessage = async (e) => {
+          const msg = e.data;
+          if (!msg) return;
+
+          if (msg.type === "init") {
+            await init(msg.delegate || "GPU");
+            return;
+          }
+
+          if (msg.type === "switchDelegate") {
+            const target = msg.delegate || "CPU";
+            try {
+              if (handLandmarker) {
+                try { handLandmarker.close(); } catch (_) {}
+                handLandmarker = null;
+              }
+              handLandmarker = await createLandmarker(target);
+              activeDelegate = target;
+              self.postMessage({ type: "delegateChanged", delegate: activeDelegate });
+            } catch (err) {
+              self.postMessage({ type: "delegateError", error: String(err && err.message || err) });
+            }
+            return;
+          }
+
+          if (msg.type === "frame") {
+            const bitmap = msg.bitmap;
+            const ts = msg.ts;
+            const t0 = performance.now();
+            let landmarks = null;
+            let handednesses = null;
+            let error = null;
+            try {
+              if (handLandmarker && bitmap) {
+                const res = handLandmarker.detectForVideo(bitmap, ts);
+                landmarks = res && res.landmarks ? res.landmarks : [];
+                handednesses = res && res.handednesses ? res.handednesses : [];
+              }
+            } catch (err) {
+              error = String(err && err.message || err);
+            } finally {
+              if (bitmap && typeof bitmap.close === "function") bitmap.close();
+            }
+            const detectMs = performance.now() - t0;
+            self.postMessage({ type: "result", landmarks, handednesses, detectMs, error });
+          }
+        };
+      `;
+    }
+
+    function startWorkerTracker(preferredDelegate) {
+      if (typeof Worker === "undefined" || typeof createImageBitmap === "undefined") {
+        return Promise.reject(new Error("Web Worker or ImageBitmap unavailable"));
+      }
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const blob = new Blob([buildWorkerSource()], { type: "application/javascript" });
+        workerUrl = URL.createObjectURL(blob);
+        const w = new Worker(workerUrl);
+
+        const timeout = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try { w.terminate(); } catch (_) {}
+            reject(new Error("Worker init timeout"));
+          }
+        }, 18000);
+
+        w.onerror = (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timeout);
+            try { w.terminate(); } catch (_) {}
+            reject(new Error(err && err.message ? err.message : "Worker failed"));
+          }
+        };
+
+        w.onmessage = (e) => {
+          const msg = e.data;
+          if (!msg) return;
+
+          if (msg.type === "ready") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              worker = w;
+              workerReady = true;
+              activeDelegate = msg.delegate;
+              trackerMode = "W";
+              resolve(w);
+            }
+            return;
+          }
+
+          if (msg.type === "initError") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              try { w.terminate(); } catch (_) {}
+              reject(new Error(msg.error || "Worker init error"));
+            }
+            return;
+          }
+
+          if (msg.type === "delegateChanged") {
+            activeDelegate = msg.delegate;
+            switchingDelegate = false;
+            avgDetectMs = 0;
+            detectSamples = 0;
+            slowStreak = 0;
+            return;
+          }
+
+          if (msg.type === "delegateError") {
+            switchingDelegate = false;
+            return;
+          }
+
+          if (msg.type === "result") {
+            workerBusy = false;
+            if (msg.error) {
+              if (activeDelegate === "GPU") switchToCpuDelegate();
+              return;
+            }
+            if (msg.landmarks) {
+              detectFrames++;
+              adaptPerformance(msg.detectMs);
+              processHands(msg.landmarks, msg.handednesses, performance.now());
+            }
+          }
+        };
+
+        w.postMessage({ type: "init", delegate: preferredDelegate });
+      });
+    }
+
+    async function initMainThreadTracker() {
+      const mod = await import(ESM_BUNDLE_URL);
+      mainVision = await mod.FilesetResolver.forVisionTasks(WASM_URL);
+      const makeOpts = (delegate) => ({
+        baseOptions: { modelAssetPath: MODEL_URL, delegate },
+        runningMode: "VIDEO",
+        numHands: 2,
+        minHandDetectionConfidence: 0.45,
+        minHandPresenceConfidence: 0.4,
+        minTrackingConfidence: 0.35
+      });
+      try {
+        mainHandLandmarker = await mod.HandLandmarker.createFromOptions(mainVision, makeOpts("GPU"));
+        activeDelegate = "GPU";
+      } catch (_) {
+        mainHandLandmarker = await mod.HandLandmarker.createFromOptions(mainVision, makeOpts("CPU"));
+        activeDelegate = "CPU";
+      }
+      trackerMode = "M";
+      inferTierIdx = Math.max(inferTierIdx, 2);
+    }
+
+    async function fallbackMainToCpu() {
+      if (!mainVision || activeDelegate === "CPU") {
+        switchingDelegate = false;
+        return;
+      }
+      try {
+        const mod = await import(ESM_BUNDLE_URL);
+        if (mainHandLandmarker) {
+          try { mainHandLandmarker.close(); } catch (_) {}
+          mainHandLandmarker = null;
+        }
+        mainHandLandmarker = await mod.HandLandmarker.createFromOptions(mainVision, {
+          baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
+          runningMode: "VIDEO",
+          numHands: 2,
+          minHandDetectionConfidence: 0.45,
+          minHandPresenceConfidence: 0.4,
+          minTrackingConfidence: 0.35
+        });
+        activeDelegate = "CPU";
+      } finally {
+        switchingDelegate = false;
+      }
+    }
+
+    function dispatchWorkerFrame(now) {
+      if (!worker || !workerReady || workerBusy || captureInFlight || switchingDelegate) return;
+      const frame = captureDownscaledVideo();
+      if (!frame) return;
+
+      lastVideoTime = video.currentTime;
+      const ts = now <= lastDetectTimestamp ? lastDetectTimestamp + 1 : now;
+      lastDetectTimestamp = ts;
+
+      captureInFlight = true;
+      createImageBitmap(frame).then((bitmap) => {
+        captureInFlight = false;
+        if (!running || !worker) {
+          bitmap.close();
+          return;
+        }
+        workerBusy = true;
+        try {
+          worker.postMessage({ type: "frame", bitmap, ts }, [bitmap]);
+        } catch (_) {
+          workerBusy = false;
+          bitmap.close();
+        }
+      }).catch(() => {
+        captureInFlight = false;
+      });
+    }
+
+    function runMainThreadFrame(now) {
+      if (!mainHandLandmarker || switchingDelegate || now < detectNextAllowedAt) return;
+      const frame = captureDownscaledVideo();
+      if (!frame) return;
+
+      lastVideoTime = video.currentTime;
+      const ts = now <= lastDetectTimestamp ? lastDetectTimestamp + 1 : now;
+      lastDetectTimestamp = ts;
+
+      const t0 = performance.now();
+      let res = null;
+      try {
+        res = mainHandLandmarker.detectForVideo(frame, ts);
+      } catch (_) {
+        if (activeDelegate === "GPU") switchToCpuDelegate();
+      }
+      const detectMs = performance.now() - t0;
+
+      if (res) {
+        detectFrames++;
+        adaptPerformance(detectMs);
+        processHands(res.landmarks || [], res.handednesses || [], now);
+      }
+      const yieldMs = avgDetectMs > 40 ? 12 : avgDetectMs > 22 ? 6 : 0;
+      detectNextAllowedAt = performance.now() + yieldMs;
+    }
+
+    function animate(now) {
+      if (!running) return;
+      requestAnimationFrame(animate);
+
+      const dtSeconds = Math.min((now - lastFrameTime) / 1000, 0.1);
+      lastFrameTime = now;
+      renderFrames++;
+
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.currentTime !== lastVideoTime) {
+        if (trackerMode === "W") dispatchWorkerFrame(now);
+        else runMainThreadFrame(now);
+      }
+
+      drawHandsOverlay();
+
+      if (globeVisible) {
+        const alpha = 1 - Math.exp(-GLOBE_LERP_SPEED * dtSeconds);
+        centerX = lerp(centerX, targetCenterX, alpha);
+        centerY = lerp(centerY, targetCenterY, alpha);
+        diameter = lerp(diameter, targetDiameter, alpha);
+
+        globeGroup.position.set(centerX - viewW / 2, viewH / 2 - centerY, 0);
+        globeGroup.scale.setScalar(diameter / 2);
+
+        earthMesh.rotation.y += spinSpeed * dtSeconds;
+        spinSpeed *= Math.pow(0.30, dtSeconds);
+        if (Math.abs(spinSpeed) < 0.01) spinSpeed = 0;
+
+        renderer.render(scene, camera);
+      } else {
+        renderer.clear();
+      }
+
+      if (now - fpsLastSample >= 500) {
+        const span = now - fpsLastSample;
+        const rFps = Math.round((renderFrames * 1000) / span);
+        const tFps = Math.round((detectFrames * 1000) / span);
+        const text = `${rFps} fps | trk ${tFps} | ${trackerMode}·${activeDelegate} ${INFER_TIERS[inferTierIdx]}p`;
+        if (text !== lastFpsText) {
+          lastFpsText = text;
+          fpsPill.textContent = text;
+        }
+        renderFrames = 0;
+        detectFrames = 0;
+        fpsLastSample = now;
+      }
+    }
+
+    window.addEventListener("pagehide", () => {
+      running = false;
+      if (worker) {
+        try { worker.terminate(); } catch (_) {}
+        worker = null;
+        workerReady = false;
+      }
+      if (workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+        workerUrl = null;
+      }
+      if (activeStream) {
+        activeStream.getTracks().forEach((t) => t.stop());
+        activeStream = null;
+      }
+    });
+
+    async function openCameraStream() {
+      const constraintTiers = [
+        { video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } }, audio: false },
+        { video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
+        { video: { facingMode: "user" }, audio: false }
+      ];
+      let lastErr = null;
+      for (const constraints of constraintTiers) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastErr = err;
+          if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) throw err;
+        }
+      }
+      throw lastErr || new Error("Unable to access camera.");
+    }
+
+    async function startApp() {
+      errorMsg.textContent = "";
+      startBtn.disabled = true;
+      startBtn.textContent = "Starting...";
+
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("Camera access is not supported in this browser.");
+        }
+
+        activeStream = await openCameraStream();
+        video.srcObject = activeStream;
+        await new Promise((resolve) => {
+          if (video.readyState >= 1) resolve();
+          else video.onloadedmetadata = () => resolve();
+        });
+        await video.play();
+
+        startBtn.textContent = "Loading Vision Model...";
+        try {
+          await startWorkerTracker("GPU");
+        } catch (workerErr) {
+          console.warn("Worker tracker fallback:", workerErr);
+          await initMainThreadTracker();
+        }
+
+        resize();
+        startScreen.classList.add("hidden");
+        hud.classList.add("visible");
+        running = true;
+        lastFrameTime = performance.now();
+        fpsLastSample = lastFrameTime;
+        requestAnimationFrame(animate);
+      } catch (err) {
+        startBtn.disabled = false;
+        startBtn.textContent = "Start Camera";
+        if (worker) {
+          try { worker.terminate(); } catch (_) {}
+          worker = null;
+        }
+        if (activeStream) {
+          activeStream.getTracks().forEach((t) => t.stop());
+          activeStream = null;
+        }
+        if (err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError")) {
+          errorMsg.textContent = "Camera permission was denied. Please allow camera access in your browser settings and try again.";
+        } else if (err && err.name === "NotFoundError") {
+          errorMsg.textContent = "No camera was found on this device.";
+        } else {
+          errorMsg.textContent = err?.message || "Unable to start camera or hand tracking.";
+        }
+      }
+    }
+
+    startBtn.addEventListener("click", startApp);
+  </script>
+</body>
+</html>
