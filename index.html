@@ -65,12 +65,12 @@
       display: block;
     }
 
-    /* Avoid backdrop-filter over live <video> — it forces a costly full-frame GPU blur every frame */
+    /* Avoid backdrop-filter over live <video> — forces a costly full-frame GPU blur every frame */
     #instruction-pill {
       position: absolute;
       top: max(14px, env(safe-area-inset-top));
       left: max(14px, env(safe-area-inset-left));
-      max-width: calc(100vw - 150px);
+      max-width: calc(100vw - 185px);
       padding: 8px 14px;
       border-radius: 999px;
       background: rgba(10, 10, 16, 0.78);
@@ -81,12 +81,18 @@
       letter-spacing: 0.01em;
     }
 
-    #clear-btn {
+    #hud-actions {
       position: absolute;
       top: max(14px, env(safe-area-inset-top));
       right: max(14px, env(safe-area-inset-right));
+      display: flex;
+      align-items: center;
+      gap: 8px;
       pointer-events: auto;
-      padding: 8px 14px;
+    }
+
+    .hud-btn {
+      padding: 8px 13px;
       border-radius: 999px;
       background: rgba(10, 10, 16, 0.82);
       border: 1px solid rgba(255, 255, 255, 0.22);
@@ -94,23 +100,29 @@
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
+      white-space: nowrap;
       transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
     }
 
-    #clear-btn:hover {
+    .hud-btn:hover {
       background: rgba(255, 255, 255, 0.16);
       border-color: rgba(255, 255, 255, 0.42);
     }
 
-    #clear-btn:active {
+    .hud-btn:active {
       transform: scale(0.96);
+    }
+
+    #hands-btn.fast {
+      border-color: rgba(170, 255, 0, 0.55);
+      color: #c8ff5a;
     }
 
     #debug-panel {
       position: absolute;
       right: max(12px, env(safe-area-inset-right));
       bottom: max(12px, env(safe-area-inset-bottom));
-      width: min(330px, calc(100vw - 24px));
+      width: min(340px, calc(100vw - 24px));
       background: rgba(0, 0, 0, 0.76);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 8px;
@@ -137,7 +149,7 @@
       flex-direction: column;
       gap: 1px;
       min-height: 16px;
-      max-height: 190px;
+      max-height: 165px;
       overflow: hidden;
     }
 
@@ -228,7 +240,10 @@
 
   <div id="hud">
     <div id="instruction-pill">Pinch both hands to create a string. Flick across it to play.</div>
-    <button id="clear-btn" type="button">Clear Strings</button>
+    <div id="hud-actions">
+      <button id="hands-btn" class="hud-btn" type="button" title="Toggle 2-hand creation mode or faster 1-hand play mode">2H</button>
+      <button id="clear-btn" class="hud-btn" type="button">Clear Strings</button>
+    </div>
     <div id="debug-panel">
       <div id="debug-header">live | -- fps | track -- | strings 0</div>
       <div id="debug-logs"></div>
@@ -246,15 +261,18 @@
   </div>
 
   <script type="module">
-    import {
-      FilesetResolver,
-      HandLandmarker
-    } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
-
+    const MP_VERSION = "0.10.14";
     const MODEL_URL =
       "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
     const WASM_URL =
-      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+      `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/wasm`;
+    const CJS_BUNDLE_URL =
+      `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}/vision_bundle.cjs`;
+    const ESM_BUNDLE_URL =
+      `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
+
+    const IS_MOBILE = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+      Math.min(window.innerWidth, window.innerHeight) < 700;
 
     const HAND_CONNECTIONS = [
       [0, 1], [1, 2], [2, 3], [3, 4],
@@ -279,17 +297,21 @@
 
     const MAX_STRINGS = 6;
     const MAX_PARTICLES = 120;
-    const MAX_LOG_LINES = 10;
+    const MAX_LOG_LINES = 9;
     const PINCH_THRESHOLD = 0.05;
     const MIN_STRING_PX = 90;
     const PLUCK_VELOCITY_THRESHOLD = 700;
     const PLUCK_COOLDOWN_MS = 180;
     const VIBRATION_DURATION_MS = 600;
-    const DETECT_LERP_FACTOR = 0.72;
-    const RENDER_SMOOTH_SPEED = 26;
 
-    // Adaptive detection scaling tiers (max width/height passed to MediaPipe)
-    const INFER_TIERS = [0, 384, 320, 256]; // 0 = direct <video> element (fastest on strong GPUs)
+    // Fast single-stage smoothing: high lerp keeps tracking snappy while trimming micro-jitter
+    const DETECT_LERP_FACTOR = 0.90;
+    const RENDER_SMOOTH_SPEED = 42;
+    const SNAP_DISTANCE_PX = 95;
+
+    // Adaptive max dimension sent to MediaPipe (preserves aspect ratio).
+    // Hand detector network input is 192x192 and landmark crop is 224x224, so 256p-320p is the sweet spot.
+    const INFER_TIERS = [384, 320, 256, 192];
 
     const video = document.getElementById("webcam");
     const canvas = document.getElementById("overlay");
@@ -298,6 +320,7 @@
     const startBtn = document.getElementById("start-btn");
     const errorMsg = document.getElementById("error-msg");
     const hud = document.getElementById("hud");
+    const handsBtn = document.getElementById("hands-btn");
     const clearBtn = document.getElementById("clear-btn");
     const debugHeader = document.getElementById("debug-header");
     const debugLogsEl = document.getElementById("debug-logs");
@@ -324,18 +347,28 @@
     }
     buildGlowSprites();
 
-    // Offscreen inference canvas used on CPU delegate or slow GPUs
-    const inferCanvas = document.createElement("canvas");
-    const inferCtx = inferCanvas.getContext("2d", { alpha: false });
-    let inferTierIdx = 0;
+    // Small capture canvas for fast frame downscaling (for both Worker ImageBitmap transfer & main-thread fallback)
+    const captureCanvas = document.createElement("canvas");
+    const captureCtx = captureCanvas.getContext("2d", { alpha: false, willReadFrequently: false });
+
+    // On mobile start directly at 256p so tracking is fast from frame 1 instead of ramping down slowly
+    let inferTierIdx = IS_MOBILE ? 2 : 1;
     let activeDelegate = "GPU";
-    let visionInstance = null;
-    let handLandmarker = null;
+    let trackerMode = "W"; // "W" = Web Worker (non-blocking), "M" = Main thread fallback
+    let numHandsMode = 2;
+
+    let worker = null;
+    let workerUrl = null;
+    let workerReady = false;
+    let workerBusy = false;
+    let captureInFlight = false;
+    let mainHandLandmarker = null;
+    let mainVision = null;
     let activeStream = null;
 
     let viewW = window.innerWidth;
     let viewH = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    let dpr = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.25 : 1.5);
     let canvasWasEmpty = true;
 
     let isRunning = false;
@@ -358,9 +391,8 @@
     let lastHeaderText = "";
 
     function updateDebugHeader() {
-      const tier = INFER_TIERS[inferTierIdx];
-      const scaleTag = tier === 0 ? "" : ` ${tier}p`;
-      const text = `live | ${renderFps} fps | track ${trackFps} | ${activeDelegate}${scaleTag} | str ${strings.length}`;
+      const dim = INFER_TIERS[inferTierIdx];
+      const text = `${renderFps} fps | track ${trackFps} | ${trackerMode}·${activeDelegate} ${dim}p | ${numHandsMode}H | s${strings.length}`;
       if (text !== lastHeaderText) {
         lastHeaderText = text;
         debugHeader.textContent = text;
@@ -543,8 +575,7 @@
     function resizeCanvas() {
       viewW = window.innerWidth;
       viewH = window.innerHeight;
-      // Cap DPR at 1.5 to cut fill-rate dramatically on Retina/mobile screens while staying sharp
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      dpr = Math.min(window.devicePixelRatio || 1, IS_MOBILE ? 1.25 : 1.5);
       canvas.width = Math.round(viewW * dpr);
       canvas.height = Math.round(viewH * dpr);
       canvas.style.width = `${viewW}px`;
@@ -584,7 +615,6 @@
     const strings = [];
     let colorCursor = 0;
     let creatingString = null;
-
     const particles = [];
 
     function spawnParticles(x, y, color, intensity) {
@@ -612,11 +642,29 @@
       addLog("cleared all strings");
     }
 
+    function toggleHandsMode() {
+      numHandsMode = numHandsMode === 2 ? 1 : 2;
+      handsBtn.textContent = `${numHandsMode}H`;
+      handsBtn.classList.toggle("fast", numHandsMode === 1);
+      if (numHandsMode === 1) {
+        trackedHands[1] = null;
+        creatingString = null;
+      }
+      if (trackerMode === "W" && worker && workerReady) {
+        worker.postMessage({ type: "setNumHands", numHands: numHandsMode });
+      } else if (mainHandLandmarker) {
+        try {
+          mainHandLandmarker.setOptions({ numHands: numHandsMode });
+        } catch (_) {}
+      }
+      addLog(numHandsMode === 1 ? "1-hand fast mode" : "2-hand create mode");
+    }
+
+    handsBtn.addEventListener("click", toggleHandsMode);
     clearBtn.addEventListener("click", clearAllStrings);
     window.addEventListener("keydown", (e) => {
-      if (e.key === "c" || e.key === "C") {
-        clearAllStrings();
-      }
+      if (e.key === "c" || e.key === "C") clearAllStrings();
+      else if (e.key === "h" || e.key === "H") toggleHandsMode();
     });
 
     function segmentIntersection(ax, ay, bx, by, cx, cy, dx, dy) {
@@ -633,11 +681,7 @@
       const u = (qpx * rY - qpy * rX) / denom;
 
       if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
-        return {
-          x: ax + t * rX,
-          y: ay + t * rY,
-          u
-        };
+        return { x: ax + t * rX, y: ay + t * rY, u };
       }
       return null;
     }
@@ -663,22 +707,16 @@
           x: (screenPts[4].x + screenPts[8].x) * 0.5,
           y: (screenPts[4].y + screenPts[8].y) * 0.5
         };
-        return {
-          screenPts,
-          wrist,
-          pinchDist,
-          isPinching,
-          pinchPoint
-        };
+        return { screenPts, wrist, pinchDist, isPinching, pinchPoint };
       });
 
       const assignedSlots = [null, null];
-      const usedDetected = [false, false];
+      const usedDetected = new Array(detected.length).fill(false);
 
       for (let s = 0; s < 2; s++) {
         if (!trackedHands[s]) continue;
         let bestIdx = -1;
-        let bestDist = 260;
+        let bestDist = 280;
         for (let d = 0; d < detected.length; d++) {
           if (usedDetected[d]) continue;
           const dist = Math.hypot(
@@ -741,8 +779,12 @@
           }
 
           for (let i = 0; i < 21; i++) {
-            prev.screenPts[i].x += (curr.screenPts[i].x - prev.screenPts[i].x) * DETECT_LERP_FACTOR;
-            prev.screenPts[i].y += (curr.screenPts[i].y - prev.screenPts[i].y) * DETECT_LERP_FACTOR;
+            const dx = curr.screenPts[i].x - prev.screenPts[i].x;
+            const dy = curr.screenPts[i].y - prev.screenPts[i].y;
+            // Snap instantly on fast movement so fingertip flicks never lag
+            const factor = (dx * dx + dy * dy > 1600) ? 1 : DETECT_LERP_FACTOR;
+            prev.screenPts[i].x += dx * factor;
+            prev.screenPts[i].y += dy * factor;
           }
 
           prev.wrist = prev.screenPts[0];
@@ -868,10 +910,18 @@
       const target = hand.screenPts;
       const pts = hand.renderPts;
       const alpha = 1 - Math.exp(-RENDER_SMOOTH_SPEED * renderDtSec);
+      const snapSq = SNAP_DISTANCE_PX * SNAP_DISTANCE_PX;
 
       for (let i = 0; i < 21; i++) {
-        pts[i].x += (target[i].x - pts[i].x) * alpha;
-        pts[i].y += (target[i].y - pts[i].y) * alpha;
+        const dx = target[i].x - pts[i].x;
+        const dy = target[i].y - pts[i].y;
+        if (dx * dx + dy * dy > snapSq) {
+          pts[i].x = target[i].x;
+          pts[i].y = target[i].y;
+        } else {
+          pts[i].x += dx * alpha;
+          pts[i].y += dy * alpha;
+        }
       }
 
       ctx.strokeStyle = "#ff2a2a";
@@ -887,7 +937,6 @@
       }
       ctx.stroke();
 
-      // Single batched path for all 21 joints instead of 21 separate fill() calls
       ctx.fillStyle = "#aaff00";
       ctx.beginPath();
       for (let i = 0; i < 21; i++) {
@@ -909,8 +958,6 @@
       const midY = (y1 + y2) * 0.5 + ny * vibOffset;
 
       ctx.lineCap = "round";
-
-      // Outer wide soft halo (replaces expensive shadowBlur: 42)
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.quadraticCurveTo(midX, midY, x2, y2);
@@ -920,18 +967,15 @@
       ctx.lineWidth = (isPreview ? 14 : 18) + flash * 16;
       ctx.stroke();
 
-      // Mid neon glow
       ctx.globalAlpha = (isPreview ? 0.34 : 0.42) + flash * 0.25;
       ctx.lineWidth = (isPreview ? 7 : 8) + flash * 6;
       ctx.stroke();
 
-      // Bright core
       ctx.globalAlpha = 1;
       ctx.strokeStyle = flash > 0.2 ? "#ffffff" : color.core;
       ctx.lineWidth = (isPreview ? 2.2 : 2.4) + flash * 1.6;
       ctx.stroke();
 
-      // Pre-rendered radial glow sprites at string endpoints
       const sprite = glowSprites.get(color.glow);
       if (sprite) {
         const endSize = (isPreview ? 26 : 24) + flash * 10;
@@ -946,7 +990,6 @@
         ctx.fill();
       }
 
-      // Crisp readable note label without shadowBlur
       const labelX = (x1 + x2) * 0.5;
       const labelY = (y1 + y2) * 0.5 - 18;
       ctx.font = isPreview
@@ -1045,50 +1088,50 @@
       }
     }
 
-    // ---- Adaptive Input Scaling for MediaPipe ----
-    function getInferenceInput() {
-      const maxDim = INFER_TIERS[inferTierIdx];
-      if (maxDim === 0) return video;
-
+    // ---- Downscaled Frame Capture ----
+    function captureDownscaledVideo() {
       const vw = video.videoWidth;
       const vh = video.videoHeight;
-      if (!vw || !vh) return video;
+      if (!vw || !vh) return null;
 
+      const maxDim = INFER_TIERS[inferTierIdx];
       const scale = Math.min(1, maxDim / Math.max(vw, vh));
       const targetW = Math.max(64, Math.round(vw * scale));
       const targetH = Math.max(64, Math.round(vh * scale));
 
-      if (inferCanvas.width !== targetW || inferCanvas.height !== targetH) {
-        inferCanvas.width = targetW;
-        inferCanvas.height = targetH;
+      if (captureCanvas.width !== targetW || captureCanvas.height !== targetH) {
+        captureCanvas.width = targetW;
+        captureCanvas.height = targetH;
       }
-      inferCtx.drawImage(video, 0, 0, targetW, targetH);
-      return inferCanvas;
+      captureCtx.drawImage(video, 0, 0, targetW, targetH);
+      return captureCanvas;
     }
 
     function adaptPerformance(detectMs) {
       detectSamples++;
-      avgDetectMs = detectSamples === 1 ? detectMs : avgDetectMs * 0.8 + detectMs * 0.2;
+      avgDetectMs = detectSamples === 1 ? detectMs : avgDetectMs * 0.78 + detectMs * 0.22;
+      if (detectSamples < 4) return;
 
-      // Only adapt after a few warmup inferences
-      if (detectSamples < 6) return;
-
-      if (avgDetectMs > 38) {
+      if (avgDetectMs > 42) {
         slowStreak++;
         fastStreak = 0;
-        if (slowStreak >= 5 && inferTierIdx < INFER_TIERS.length - 1) {
+        if (slowStreak >= 3 && inferTierIdx < INFER_TIERS.length - 1) {
           inferTierIdx++;
           slowStreak = 0;
-          avgDetectMs = detectMs * 0.7;
-          addLog(`auto-scale -> ${INFER_TIERS[inferTierIdx]}p`);
+          avgDetectMs = detectMs * 0.75;
+          addLog(`scale -> ${INFER_TIERS[inferTierIdx]}p`);
+        } else if (slowStreak >= 6 && activeDelegate === "GPU" && inferTierIdx === INFER_TIERS.length - 1) {
+          // If GPU is still >42ms even at 192p (common on some throttled mobile GPUs), try CPU XNNPACK
+          slowStreak = 0;
+          switchToCpuDelegate("slow GPU");
         }
-      } else if (avgDetectMs < 18 && activeDelegate === "GPU") {
+      } else if (avgDetectMs < 20) {
         fastStreak++;
         slowStreak = 0;
-        if (fastStreak >= 45 && inferTierIdx > 0) {
+        if (fastStreak >= 50 && inferTierIdx > 0) {
           inferTierIdx--;
           fastStreak = 0;
-          addLog(inferTierIdx === 0 ? "auto-scale -> full" : `auto-scale -> ${INFER_TIERS[inferTierIdx]}p`);
+          addLog(`scale -> ${INFER_TIERS[inferTierIdx]}p`);
         }
       } else {
         slowStreak = 0;
@@ -1096,37 +1139,348 @@
       }
     }
 
-    async function fallbackToCpuDelegate(reason) {
+    function switchToCpuDelegate(reason) {
       if (switchingDelegate || activeDelegate === "CPU") return;
       switchingDelegate = true;
-      addLog(`GPU issue, switching to CPU`);
-      try {
-        if (handLandmarker) {
-          try { handLandmarker.close(); } catch (_) {}
-          handLandmarker = null;
+      avgDetectMs = 0;
+      detectSamples = 0;
+      slowStreak = 0;
+      if (trackerMode === "W" && worker) {
+        worker.postMessage({ type: "switchDelegate", delegate: "CPU", numHands: numHandsMode });
+        addLog(`trying CPU (${reason})`);
+      } else {
+        fallbackMainToCpu(reason);
+      }
+    }
+
+    // ---- Classic Blob Web Worker (keeps main thread & drawing locked at 60 FPS on mobile!) ----
+    function buildWorkerSource() {
+      return `
+        let handLandmarker = null;
+        let activeDelegate = "GPU";
+        let numHands = 2;
+
+        function loadVisionBundle() {
+          self.exports = {};
+          self.module = { exports: self.exports };
+          importScripts("${CJS_BUNDLE_URL}");
+          return self.exports;
         }
-        handLandmarker = await HandLandmarker.createFromOptions(visionInstance, {
+
+        async function createLandmarker(delegate, hands) {
+          const { FilesetResolver, HandLandmarker } = self.exports;
+          const vision = await FilesetResolver.forVisionTasks("${WASM_URL}");
+          const opts = {
+            baseOptions: {
+              modelAssetPath: "${MODEL_URL}",
+              delegate
+            },
+            runningMode: "VIDEO",
+            numHands: hands,
+            minHandDetectionConfidence: 0.45,
+            minHandPresenceConfidence: 0.4,
+            minTrackingConfidence: 0.35
+          };
+          if (delegate === "GPU" && typeof OffscreenCanvas !== "undefined") {
+            opts.canvas = new OffscreenCanvas(256, 256);
+          }
+          return await HandLandmarker.createFromOptions(vision, opts);
+        }
+
+        async function init(delegate, hands) {
+          numHands = hands;
+          try {
+            loadVisionBundle();
+          } catch (err) {
+            self.postMessage({ type: "initError", error: String(err && err.message || err) });
+            return;
+          }
+          try {
+            handLandmarker = await createLandmarker(delegate, numHands);
+            activeDelegate = delegate;
+          } catch (_) {
+            try {
+              handLandmarker = await createLandmarker("CPU", numHands);
+              activeDelegate = "CPU";
+            } catch (err2) {
+              self.postMessage({ type: "initError", error: String(err2 && err2.message || err2) });
+              return;
+            }
+          }
+          self.postMessage({ type: "ready", delegate: activeDelegate });
+        }
+
+        self.onmessage = async (e) => {
+          const msg = e.data;
+          if (!msg) return;
+
+          if (msg.type === "init") {
+            await init(msg.delegate || "GPU", msg.numHands || 2);
+            return;
+          }
+
+          if (msg.type === "setNumHands") {
+            numHands = msg.numHands || 2;
+            if (handLandmarker) {
+              try { handLandmarker.setOptions({ numHands }); } catch (_) {}
+            }
+            return;
+          }
+
+          if (msg.type === "switchDelegate") {
+            const target = msg.delegate || "CPU";
+            numHands = msg.numHands || numHands;
+            try {
+              if (handLandmarker) {
+                try { handLandmarker.close(); } catch (_) {}
+                handLandmarker = null;
+              }
+              handLandmarker = await createLandmarker(target, numHands);
+              activeDelegate = target;
+              self.postMessage({ type: "delegateChanged", delegate: activeDelegate });
+            } catch (err) {
+              self.postMessage({ type: "delegateError", error: String(err && err.message || err) });
+            }
+            return;
+          }
+
+          if (msg.type === "frame") {
+            const bitmap = msg.bitmap;
+            const ts = msg.ts;
+            const t0 = performance.now();
+            let landmarks = null;
+            let error = null;
+            try {
+              if (handLandmarker && bitmap) {
+                const res = handLandmarker.detectForVideo(bitmap, ts);
+                landmarks = res && res.landmarks ? res.landmarks : [];
+              }
+            } catch (err) {
+              error = String(err && err.message || err);
+            } finally {
+              if (bitmap && typeof bitmap.close === "function") {
+                bitmap.close();
+              }
+            }
+            const detectMs = performance.now() - t0;
+            self.postMessage({ type: "result", landmarks, detectMs, error, ts });
+          }
+        };
+      `;
+    }
+
+    function startWorkerTracker(preferredDelegate) {
+      if (typeof Worker === "undefined" || typeof createImageBitmap === "undefined") {
+        return Promise.reject(new Error("Web Worker or ImageBitmap unavailable"));
+      }
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const blob = new Blob([buildWorkerSource()], { type: "application/javascript" });
+        workerUrl = URL.createObjectURL(blob);
+        const w = new Worker(workerUrl);
+
+        const timeout = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try { w.terminate(); } catch (_) {}
+            reject(new Error("Worker init timeout"));
+          }
+        }, 18000);
+
+        w.onerror = (err) => {
+          if (!settled) {
+            settled = true;
+            clearTimeout(timeout);
+            try { w.terminate(); } catch (_) {}
+            reject(new Error(err && err.message ? err.message : "Worker failed to start"));
+          }
+        };
+
+        w.onmessage = (e) => {
+          const msg = e.data;
+          if (!msg) return;
+
+          if (msg.type === "ready") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              worker = w;
+              workerReady = true;
+              activeDelegate = msg.delegate;
+              trackerMode = "W";
+              resolve(w);
+            }
+            return;
+          }
+
+          if (msg.type === "initError") {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timeout);
+              try { w.terminate(); } catch (_) {}
+              reject(new Error(msg.error || "Worker init error"));
+            }
+            return;
+          }
+
+          if (msg.type === "delegateChanged") {
+            activeDelegate = msg.delegate;
+            switchingDelegate = false;
+            avgDetectMs = 0;
+            detectSamples = 0;
+            slowStreak = 0;
+            addLog(`switched to ${activeDelegate}`);
+            return;
+          }
+
+          if (msg.type === "delegateError") {
+            switchingDelegate = false;
+            addLog(`delegate err: ${msg.error}`);
+            return;
+          }
+
+          if (msg.type === "result") {
+            workerBusy = false;
+            const now = performance.now();
+
+            if (msg.error) {
+              if (activeDelegate === "GPU") {
+                switchToCpuDelegate("WebGL error");
+              } else {
+                addLog("worker err: " + msg.error);
+              }
+              return;
+            }
+
+            if (msg.landmarks) {
+              const detectDtSec = lastDetectTime > 0
+                ? Math.min(0.25, Math.max(0.008, (now - lastDetectTime) / 1000))
+                : 0.033;
+              lastDetectTime = now;
+              detectFrames++;
+              adaptPerformance(msg.detectMs);
+              updateTrackedHands(msg.landmarks, now, detectDtSec);
+            }
+          }
+        };
+
+        w.postMessage({ type: "init", delegate: preferredDelegate, numHands: numHandsMode });
+      });
+    }
+
+    // ---- Main-Thread Fallback (if Worker/OffscreenCanvas is unsupported) ----
+    async function initMainThreadTracker() {
+      const mod = await import(ESM_BUNDLE_URL);
+      mainVision = await mod.FilesetResolver.forVisionTasks(WASM_URL);
+      const makeOpts = (delegate) => ({
+        baseOptions: { modelAssetPath: MODEL_URL, delegate },
+        runningMode: "VIDEO",
+        numHands: numHandsMode,
+        minHandDetectionConfidence: 0.45,
+        minHandPresenceConfidence: 0.4,
+        minTrackingConfidence: 0.35
+      });
+
+      try {
+        mainHandLandmarker = await mod.HandLandmarker.createFromOptions(mainVision, makeOpts("GPU"));
+        activeDelegate = "GPU";
+      } catch (_) {
+        mainHandLandmarker = await mod.HandLandmarker.createFromOptions(mainVision, makeOpts("CPU"));
+        activeDelegate = "CPU";
+      }
+      trackerMode = "M";
+      inferTierIdx = Math.max(inferTierIdx, 2); // 256p for smooth fallback
+    }
+
+    async function fallbackMainToCpu(reason) {
+      if (!mainVision || activeDelegate === "CPU") {
+        switchingDelegate = false;
+        return;
+      }
+      try {
+        const mod = await import(ESM_BUNDLE_URL);
+        if (mainHandLandmarker) {
+          try { mainHandLandmarker.close(); } catch (_) {}
+          mainHandLandmarker = null;
+        }
+        mainHandLandmarker = await mod.HandLandmarker.createFromOptions(mainVision, {
           baseOptions: { modelAssetPath: MODEL_URL, delegate: "CPU" },
           runningMode: "VIDEO",
-          numHands: 2,
+          numHands: numHandsMode,
           minHandDetectionConfidence: 0.45,
           minHandPresenceConfidence: 0.4,
           minTrackingConfidence: 0.35
         });
         activeDelegate = "CPU";
-        inferTierIdx = 2; // 320p immediately on CPU for much higher FPS
-        avgDetectMs = 0;
-        detectSamples = 0;
-        slowStreak = 0;
-        addLog(`CPU mode active (${reason || "fallback"})`);
+        addLog(`CPU active (${reason})`);
       } catch (err) {
-        addLog(`CPU fallback error: ${err && err.message ? err.message : "unknown"}`);
+        addLog("CPU fallback err: " + (err && err.message ? err.message : "unknown"));
       } finally {
         switchingDelegate = false;
       }
     }
 
-    // ---- Decoupled Render Loop (60+ FPS) & Hand Tracking ----
+    // ---- Decoupled Render Loop (60 FPS even on slow mobile phones!) ----
+    function dispatchWorkerFrame(now) {
+      if (!worker || !workerReady || workerBusy || captureInFlight || switchingDelegate) return;
+      const frame = captureDownscaledVideo();
+      if (!frame) return;
+
+      lastVideoTime = video.currentTime;
+      const ts = now <= lastDetectTimestamp ? lastDetectTimestamp + 1 : now;
+      lastDetectTimestamp = ts;
+
+      captureInFlight = true;
+      createImageBitmap(frame).then((bitmap) => {
+        captureInFlight = false;
+        if (!isRunning || !worker) {
+          bitmap.close();
+          return;
+        }
+        workerBusy = true;
+        try {
+          worker.postMessage({ type: "frame", bitmap, ts }, [bitmap]);
+        } catch (_) {
+          workerBusy = false;
+          bitmap.close();
+        }
+      }).catch(() => {
+        captureInFlight = false;
+      });
+    }
+
+    function runMainThreadFrame(now, renderDtSec) {
+      if (!mainHandLandmarker || switchingDelegate || now < detectNextAllowedAt) return;
+      const frame = captureDownscaledVideo();
+      if (!frame) return;
+
+      lastVideoTime = video.currentTime;
+      const detectDtSec = lastDetectTime > 0
+        ? Math.min(0.25, Math.max(0.008, (now - lastDetectTime) / 1000))
+        : renderDtSec;
+      lastDetectTime = now;
+
+      const ts = now <= lastDetectTimestamp ? lastDetectTimestamp + 1 : now;
+      lastDetectTimestamp = ts;
+
+      const t0 = performance.now();
+      let results = null;
+      try {
+        results = mainHandLandmarker.detectForVideo(frame, ts);
+      } catch (_) {
+        if (activeDelegate === "GPU") switchToCpuDelegate("runtime err");
+      }
+      const detectMs = performance.now() - t0;
+
+      if (results) {
+        detectFrames++;
+        adaptPerformance(detectMs);
+        updateTrackedHands(results.landmarks || [], now, detectDtSec);
+      }
+      const yieldMs = avgDetectMs > 40 ? 12 : avgDetectMs > 22 ? 6 : 0;
+      detectNextAllowedAt = performance.now() + yieldMs;
+    }
+
     function loop(now) {
       if (!isRunning) return;
       requestAnimationFrame(loop);
@@ -1135,47 +1489,12 @@
       lastRenderTime = now;
       renderFrames++;
 
-      if (
-        handLandmarker &&
-        !switchingDelegate &&
-        video.readyState >= 2 &&
-        video.videoWidth > 0 &&
-        video.currentTime !== lastVideoTime &&
-        now >= detectNextAllowedAt
-      ) {
-        lastVideoTime = video.currentTime;
-        const detectDtSec = lastDetectTime > 0
-          ? Math.min(0.25, Math.max(0.008, (now - lastDetectTime) / 1000))
-          : renderDtSec;
-        lastDetectTime = now;
-
-        const ts = now <= lastDetectTimestamp ? lastDetectTimestamp + 1 : now;
-        lastDetectTimestamp = ts;
-
-        const t0 = performance.now();
-        let results = null;
-        try {
-          const input = getInferenceInput();
-          results = handLandmarker.detectForVideo(input, ts);
-        } catch (err) {
-          if (activeDelegate === "GPU") {
-            fallbackToCpuDelegate("runtime error");
-          } else {
-            addLog("detect error: " + (err && err.message ? err.message : "unknown"));
-          }
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.currentTime !== lastVideoTime) {
+        if (trackerMode === "W") {
+          dispatchWorkerFrame(now);
+        } else {
+          runMainThreadFrame(now, renderDtSec);
         }
-        const detectMs = performance.now() - t0;
-
-        if (results) {
-          detectFrames++;
-          adaptPerformance(detectMs);
-          const rawHands = results.landmarks || [];
-          updateTrackedHands(rawHands, now, detectDtSec);
-        }
-
-        // Yield breathing room only when inference is heavy so the browser stays responsive
-        const yieldMs = avgDetectMs > 40 ? 12 : avgDetectMs > 22 ? 6 : 0;
-        detectNextAllowedAt = performance.now() + yieldMs;
       }
 
       renderFrame(now, renderDtSec);
@@ -1202,40 +1521,22 @@
       }
     });
 
-    async function createHandLandmarker() {
-      visionInstance = await FilesetResolver.forVisionTasks(WASM_URL);
-      try {
-        const lm = await HandLandmarker.createFromOptions(visionInstance, {
-          baseOptions: {
-            modelAssetPath: MODEL_URL,
-            delegate: "GPU"
-          },
-          runningMode: "VIDEO",
-          numHands: 2,
-          minHandDetectionConfidence: 0.45,
-          minHandPresenceConfidence: 0.4,
-          minTrackingConfidence: 0.35
-        });
-        activeDelegate = "GPU";
-        inferTierIdx = 0;
-        return lm;
-      } catch (_) {
-        const lm = await HandLandmarker.createFromOptions(visionInstance, {
-          baseOptions: {
-            modelAssetPath: MODEL_URL,
-            delegate: "CPU"
-          },
-          runningMode: "VIDEO",
-          numHands: 2,
-          minHandDetectionConfidence: 0.45,
-          minHandPresenceConfidence: 0.4,
-          minTrackingConfidence: 0.35
-        });
-        activeDelegate = "CPU";
-        inferTierIdx = 2; // Start at 320p on CPU for smooth tracking
-        return lm;
+    window.addEventListener("pagehide", () => {
+      isRunning = false;
+      if (worker) {
+        try { worker.terminate(); } catch (_) {}
+        worker = null;
+        workerReady = false;
       }
-    }
+      if (workerUrl) {
+        URL.revokeObjectURL(workerUrl);
+        workerUrl = null;
+      }
+      if (activeStream) {
+        activeStream.getTracks().forEach((t) => t.stop());
+        activeStream = null;
+      }
+    });
 
     async function openCameraStream() {
       const constraintTiers = [
@@ -1293,12 +1594,20 @@
         await video.play();
 
         startBtn.textContent = "Loading Hand Model...";
-        handLandmarker = await createHandLandmarker();
+        try {
+          await startWorkerTracker("GPU");
+        } catch (workerErr) {
+          console.warn("Worker tracker fallback:", workerErr);
+          await initMainThreadTracker();
+        }
 
         resizeCanvas();
         startScreen.classList.add("hidden");
         hud.classList.add("visible");
-        addLog(`cam ${video.videoWidth}x${video.videoHeight} | ${activeDelegate}`);
+        addLog(`cam ${video.videoWidth}x${video.videoHeight} | ${trackerMode}·${activeDelegate} ${INFER_TIERS[inferTierIdx]}p`);
+        if (IS_MOBILE) {
+          addLog("tip: tap 2H->1H for 2x play speed");
+        }
 
         isRunning = true;
         const now = performance.now();
@@ -1309,6 +1618,10 @@
       } catch (err) {
         startBtn.disabled = false;
         startBtn.textContent = "Start Camera";
+        if (worker) {
+          try { worker.terminate(); } catch (_) {}
+          worker = null;
+        }
         if (activeStream) {
           activeStream.getTracks().forEach((t) => t.stop());
           activeStream = null;

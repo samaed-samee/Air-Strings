@@ -12,11 +12,13 @@ Pinch your thumb and index finger on both hands to stretch a glowing neon string
 
 - **Two-Hand Pinch Creation** — Pinch both hands together to preview and stretch a string between your fingers. String length automatically maps to musical pitch (from **E2** to **E5**).
 - **Realistic Karplus-Strong Audio** — Plucked-string physical modeling synthesized in the browser with velocity-mapped brightness/volume, stereo-style feedback delay, and dynamics compression. Pre-cached per-string buffers ensure zero audio stutter during rapid strumming.
-- **High-FPS Performance Engine**
-  - **Decoupled 60+ FPS Render Loop** — Smooth string vibration physics, particles, and interpolated hand skeletons render independently of ML detection rate.
+- **High-FPS Mobile & Desktop Engine**
+  - **Off-Main-Thread Web Worker Tracking** — Runs MediaPipe `HandLandmarker` inside a classic Web Worker using zero-copy `ImageBitmap` transfers (1 frame in flight, auto main-thread fallback). Even on mobile phones where ML inference is heavier, overlay drawing (strings, vibrations, particles) stays locked at **60 FPS** instead of stalling with the video!
   - **Zero `shadowBlur` & Zero `backdrop-filter`** — Replaced expensive Gaussian blur passes over live `<video>` with multi-layer translucent glow strokes and pre-rendered radial glow sprites.
-  - **Adaptive Inference Scaling** — Requests a fast `640×480` camera stream (with fallbacks) and dynamically scales down frames on an offscreen canvas when running on CPU fallback or slower GPUs (`GPU` → `384p` → `320p` → `256p`).
-  - **Batched Canvas Drawing & DPR Cap** — Capped DPR (`≤ 1.5`) and batched landmark drawing minimize fill-rate and draw calls.
+  - **Snappy Low-Lag Tracking** — Single-stage responsive smoothing with fast-flick snap prevents the hand skeleton from trailing behind live video movement.
+  - **Adaptive Mobile Scaling & Auto Delegate Fallback** — Starts mobile directly at `256p` (`192p` fallback, up to `384p` on fast GPUs) with automatic `GPU → CPU (XNNPACK)` switching if a mobile WebGL delegate is slow or errors.
+  - **1-Hand Fast Mode (`1H` / `2H` Toggle)** — Switch to `1H` after creating your strings to cut unnecessary 2nd-hand palm detection (up to **2× faster tracking** on mobile).
+  - **Batched Canvas Drawing & DPR Cap** — Capped DPR (`≤ 1.25` mobile / `≤ 1.5` desktop) and batched landmark drawing minimize fill-rate and draw calls.
   - **Accurate Flick Physics** — Velocity is measured using true hand-detection delta time (`detectDtSec`) so pluck sensitivity stays consistent at any FPS.
 - **Single-File & Zero Build** — Runs directly from a single `index.html` with no bundler, backend, or server storage. All webcam processing stays 100% on-device.
 
@@ -26,8 +28,8 @@ Pinch your thumb and index finger on both hands to stretch a glowing neon string
 
 1. Open the live demo or serve `index.html` over HTTPS / `localhost`.
 2. Click **Start Camera** and grant webcam permission.
-3. **Create a string:** Pinch thumb and index finger on **both hands** at the same time. Move your hands apart/closer to tune the note, then release to lock it (up to **6 strings**).
-4. **Play:** Flick quickly across any glowing string with any fingertip. Faster flicks produce louder, brighter plucks and bigger particle bursts.
+3. **Create a string:** Keep tracking in **`2H`** mode, pinch thumb and index finger on **both hands** at the same time. Move your hands apart/closer to tune the note, then release to lock it (up to **6 strings**).
+4. **Play:** Flick quickly across any glowing string with any fingertip. Faster flicks produce louder, brighter plucks and bigger particle bursts. *(Tip on mobile: tap **`2H`** → **`1H`** or press **`H`** after placing strings for faster single-hand tracking!)*
 5. **Clear:** Click **Clear Strings** or press **`C`** on your keyboard to reset.
 
 ---
@@ -37,13 +39,15 @@ Pinch your thumb and index finger on both hands to stretch a glowing neon string
 The bottom-right debug panel shows live metrics:
 
 ```text
-live | 60 fps | track 30 | GPU | str 3
+60 fps | track 24 | W·GPU 256p | 2H | s3
 ```
 
 - **`fps`** — Overlay rendering frame rate (smooth strings, vibrations, particles).
 - **`track`** — MediaPipe hand-tracking inference rate per second.
-- **`GPU` / `CPU` + scale** — Active delegate and whether adaptive downscaling (`384p`, `320p`, `256p`) is active.
-- **`str`** — Number of locked strings (max 6).
+- **`W` / `M`** — **`W`** = Web Worker (non-blocking), **`M`** = Main-thread fallback.
+- **`GPU` / `CPU` + scale** — Active delegate and current capture size (`192p`–`384p`).
+- **`2H` / `1H`** — Tracking mode (2 hands for creating strings, 1 hand for faster playing).
+- **`sN`** — Number of locked strings (max 6).
 
 ---
 
